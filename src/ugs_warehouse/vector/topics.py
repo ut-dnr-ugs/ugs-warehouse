@@ -20,7 +20,7 @@ from ..core import identifiers
 # (per dataELT #418: it's `gengis`, not `gen_gis`). `gwportal` is omitted — it lives in a
 # separate DB, so the mapping-db discovery sweep can't reach it (needs its own connection).
 MART_SCHEMAS: tuple[str, ...] = (
-    "hazards", "emp", "gengis", "wetlands", "mapping", "geochron", "boreholes", "gwportal",
+    "hazards", "emp", "gengis", "wetlands", "mapping", "geochron", "boreholes", "gwportal", "ufn",
 )
 
 # Which serving-table generation to ingest: `_current` (public, default) or `_review` (gated,
