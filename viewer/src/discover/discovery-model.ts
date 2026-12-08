@@ -4,7 +4,7 @@
 // The view component wires these to MiniSearch (the shared search-index) and the live map; neither
 // belongs in this layer.
 import type { ItemRef } from "@/catalog/browse";
-import { categorize, collectionLabel, datetimeIsPublished, docIdOf, formatsOf, propsOf,
+import { categorize, collectionLabel, datetimeIsPublished, docIdOf, formatsOf, itemIdOf, propsOf,
   scale, scaleDenominator, title, typeOf, year } from "@/catalog/item-view";
 import { baseTerms, parseQuery, type Query } from "@/data/query";
 import { overlaps } from "@/lib/bbox";
@@ -446,6 +446,13 @@ export function filterResults(items: ItemRef[], s: DiscoveryState, skip?: Filter
   const { years } = s;
   if (years && skip !== "years") out = out.filter((it) => within(publishedYear(it), years));
   return out;
+}
+
+/** The full-text index is separate: the ids of the pubs that pass the rail's filters, in upper
+ *  case, for the search to match before it ranks. Null when no filter is on. */
+export function allowedPubIds(items: ItemRef[], s: DiscoveryState): string[] | null {
+  if (!activeGroups(s).length) return null;
+  return filterResults(items, s).map((it) => itemIdOf(it).toUpperCase());
 }
 
 /** For each active filter, how many more of `matched` would show without it, and the patch that

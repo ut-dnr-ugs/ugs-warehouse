@@ -11,7 +11,7 @@ import { qk } from "@/query-keys";
 
 import type { ItemRef } from "@/catalog/browse";
 import {
-  activeChips, CLEAR_ALL, discoveryPatch, type DiscoveryState, discoveryTitle, docIdOf, effectiveSort,
+  activeChips, allowedPubIds, CLEAR_ALL, discoveryPatch, type DiscoveryState, discoveryTitle, docIdOf, effectiveSort,
   byOverlap, drawable, extractFacets, type FacetCount, GEOM_HAS, placeArea, withSelected, type FacetSelection, filterResults, parseDiscovery,
   publishedYear, ranksByWords, reliefs, scaleLabel, sortItems, type SortKey, SORTS, yearBins,
   yearsLabel, yearSpan,
@@ -179,12 +179,14 @@ export function DiscoveryView({
   const [pubText, setPubText] = useState(false);
   // Which result kind the chips are showing. "all" stacks them; the rest isolate one.
   const [scopePick, setScope] = useState<"all" | "items" | "articles" | "pubtext">("all");
+  const pubIds = useMemo(() => allowedPubIds(withData, st), [itemsKey, filterK]); // eslint-disable-line react-hooks/exhaustive-deps
   const pubFts = useQuery({
-    queryKey: qk.pubFts(ftsQ),
+    queryKey: qk.pubFts(ftsQ, pubIds),
     enabled: pubText && ftsQ.length >= MIN_Q,
     staleTime: Infinity, retry: false,
-    queryFn: () => searchPubs(ftsQ),
+    queryFn: () => searchPubs(ftsQ, pubIds),
   });
+  const pubHits = pubFts.data ?? [];
 
   // "exact phrase", -exclude and series:GQ — the same parser the publication BM25 path uses, so one
   // box speaks one language across all three corpora.
@@ -500,7 +502,7 @@ export function DiscoveryView({
           <ScopeChip on={scope === "pubtext"} onClick={() => { setScope("pubtext"); setPubText(true); setFtsQ(q.trim()); }}
             title="Searches inside every publication's full text (~7000 docs). First use downloads a
                    ~35MB query engine, then it is cached; the index itself is read in ranges, not downloaded.">
-            {pubFts.data ? `Publication text · ${pubFts.data.length}`
+            {pubFts.data ? `Publication text · ${pubHits.length}`
               : pubFts.isLoading ? "Publication text · searching…"
                 : pubText ? "Publication text · loading engine…" : "Search publication text (~35MB)"}
           </ScopeChip>
@@ -650,7 +652,7 @@ export function DiscoveryView({
           {pubText && q.trim().length >= MIN_Q && scope !== "items" && scope !== "articles" && (
             <section className="mt-6">
               <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                Publication full text{pubFts.data ? ` · ${pubFts.data.length}` : ""}
+                Publication full text{pubFts.data ? ` · ${pubHits.length}` : ""}
               </h2>
               {ftsQ !== q.trim() && (
                 <p className="mt-1 text-xs text-muted-foreground">For “{ftsQ}”. Press Enter to search the text for “{q.trim()}”.</p>
@@ -658,7 +660,7 @@ export function DiscoveryView({
               {pubFts.isLoading && <p className="mt-1 text-xs text-muted-foreground">Loading the query engine + searching…</p>}
               {pubFts.isError && <p className="mt-1 text-xs text-muted-foreground">Full-text index not available yet (built by the FTS job on reingest).</p>}
               <ol className="mt-1 divide-y divide-border">
-                {(pubFts.data ?? []).map((r) => (
+                {pubHits.map((r) => (
                   <li key={r.id} className="py-2">
                     <div className="flex flex-wrap items-baseline gap-x-2">
                       {r.series && <span className="rounded bg-muted px-1.5 text-xs uppercase text-muted-foreground">{r.series}</span>}

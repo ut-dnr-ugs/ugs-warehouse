@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ItemRef } from "@/catalog/browse";
 import {
-  activeChips, activeGroups, applyFacets, bboxIntersects, CLEAR_ALL, DEFAULT_DISCOVERY, type DiscoveryState,
+  activeChips, activeGroups, allowedPubIds, applyFacets, bboxIntersects, CLEAR_ALL, DEFAULT_DISCOVERY, type DiscoveryState,
   discoverable, discoveryPatch, effectiveSort, extractFacets, filterByViewport, filterResults, GEOM_HAS, GEOM_NONE,
   byOverlap, drawable, overlapScore, placeArea, parseDiscovery, reliefs, withSelected, scaleBucket, sortItems,
   typeOf, yearBins, yearSpan,
@@ -367,6 +367,11 @@ describe("year range", () => {
     expect(ids({ years: [1990, 2010] })).toEqual(["M-2", "M-3"]);
     expect(ids({ years: [null, 1960] })).toEqual(["M-1"]);
     expect(ids({ scales: ["24k"] })).toEqual(["M-1", "M-3"]);
+  });
+
+  it("gives the full-text search the ids of the pubs that pass the filters", () => {
+    expect(allowedPubIds(pubs, DEFAULT_DISCOVERY)).toBeNull();
+    expect(allowedPubIds(pubs, { ...DEFAULT_DISCOVERY, years: [1990, 2010] })).toEqual(["M-2", "M-3"]);
   });
 
   it("bins years for the histogram", () => {

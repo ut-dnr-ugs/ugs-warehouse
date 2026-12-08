@@ -12,7 +12,11 @@ import mvpWorker from "@duckdb/duckdb-wasm/dist/duckdb-browser-mvp.worker.js?url
 import ehWasm from "@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url";
 import ehWorker from "@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url";
 
-export type Conn = { query: (sql: string) => Promise<{ toArray: () => Record<string, unknown>[] }> };
+type Rows = { toArray: () => Record<string, unknown>[] };
+export type Conn = {
+  query: (sql: string) => Promise<Rows>;
+  prepare: (sql: string) => Promise<{ query: (...params: unknown[]) => Promise<Rows>; close: () => Promise<void> }>;
+};
 
 /** The engine's .wasm on modern browsers (the `eh` build): what an offline table needs cached. */
 export const ENGINE_WASM = ehWasm;
