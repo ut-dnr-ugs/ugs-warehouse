@@ -52,12 +52,13 @@ export async function searchPubs(q: string, ids?: string[] | null): Promise<PubH
     where.push(`${scoreExpr} IS NOT NULL`);
   }
   where.push(...extra);
-  if (ids) where.push(`upper(d.id) IN (${ids.map(() => "?").join(",")})`);
+  // duckdb-wasm cannot bind a list, so the ids go in as one string that DuckDB splits.
+  if (ids) where.push("list_contains(string_split(?, chr(31)), upper(d.id))");
   const sql = `SELECT d.id, d.title, d.series, d.pdf, ${scoreExpr} AS score FROM docs d`
     + (where.length ? ` WHERE ${where.join(" AND ")}` : "")
     + ` ORDER BY score DESC LIMIT 50`;
   const stmt = await c.prepare(sql);
-  const res = await stmt.query(...(ids ?? [])).finally(() => stmt.close());
+  const res = await (ids ? stmt.query(ids.join("\x1f")) : stmt.query()).finally(() => stmt.close());
   return res.toArray().map((r: Record<string, unknown>) => ({
     id: String(r.id), title: String(r.title ?? r.id), series: String(r.series ?? ""),
     pdf: r.pdf ? String(r.pdf) : undefined, score: Number(r.score),
