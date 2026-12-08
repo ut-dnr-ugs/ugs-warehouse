@@ -450,8 +450,10 @@ export function filterResults(items: ItemRef[], s: DiscoveryState, skip?: Filter
 
 /** Full-text hits come from a separate index: keep those whose pub passes the rail's filters. */
 export function filterHits<T extends { id: string }>(hits: T[], items: ItemRef[], s: DiscoveryState): T[] {
-  if (!activeGroups(s).length) return hits;
-  const ok = new Set(filterResults(items, s).map((it) => itemIdOf(it).toUpperCase()));
+  if (!hits.length || !activeGroups(s).length) return hits;
+  const wanted = new Set(hits.map((h) => h.id.toUpperCase()));
+  const hitItems = items.filter((it) => wanted.has(itemIdOf(it).toUpperCase()));
+  const ok = new Set(filterResults(hitItems, s).map((it) => itemIdOf(it).toUpperCase()));
   return hits.filter((h) => ok.has(h.id.toUpperCase()));
 }
 
