@@ -448,13 +448,11 @@ export function filterResults(items: ItemRef[], s: DiscoveryState, skip?: Filter
   return out;
 }
 
-/** Full-text hits come from a separate index: keep those whose pub passes the rail's filters. */
-export function filterHits<T extends { id: string }>(hits: T[], items: ItemRef[], s: DiscoveryState): T[] {
-  if (!hits.length || !activeGroups(s).length) return hits;
-  const wanted = new Set(hits.map((h) => h.id.toUpperCase()));
-  const hitItems = items.filter((it) => wanted.has(itemIdOf(it).toUpperCase()));
-  const ok = new Set(filterResults(hitItems, s).map((it) => itemIdOf(it).toUpperCase()));
-  return hits.filter((h) => ok.has(h.id.toUpperCase()));
+/** The full-text index is separate: the ids of the pubs that pass the rail's filters, in upper
+ *  case, for the search to match before it ranks. Null when no filter is on. */
+export function allowedPubIds(items: ItemRef[], s: DiscoveryState): string[] | null {
+  if (!activeGroups(s).length) return null;
+  return filterResults(items, s).map((it) => itemIdOf(it).toUpperCase());
 }
 
 /** For each active filter, how many more of `matched` would show without it, and the patch that

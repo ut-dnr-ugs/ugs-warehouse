@@ -11,8 +11,8 @@ import { qk } from "@/query-keys";
 
 import type { ItemRef } from "@/catalog/browse";
 import {
-  activeChips, CLEAR_ALL, discoveryPatch, type DiscoveryState, discoveryTitle, docIdOf, effectiveSort,
-  byOverlap, drawable, extractFacets, type FacetCount, filterHits, GEOM_HAS, placeArea, withSelected, type FacetSelection, filterResults, parseDiscovery,
+  activeChips, allowedPubIds, CLEAR_ALL, discoveryPatch, type DiscoveryState, discoveryTitle, docIdOf, effectiveSort,
+  byOverlap, drawable, extractFacets, type FacetCount, GEOM_HAS, placeArea, withSelected, type FacetSelection, filterResults, parseDiscovery,
   publishedYear, ranksByWords, reliefs, scaleLabel, sortItems, type SortKey, SORTS, yearBins,
   yearsLabel, yearSpan,
 } from "./discovery-model";
@@ -179,14 +179,14 @@ export function DiscoveryView({
   const [pubText, setPubText] = useState(false);
   // Which result kind the chips are showing. "all" stacks them; the rest isolate one.
   const [scopePick, setScope] = useState<"all" | "items" | "articles" | "pubtext">("all");
+  const pubIds = useMemo(() => allowedPubIds(withData, st), [itemsKey, filterK]); // eslint-disable-line react-hooks/exhaustive-deps
   const pubFts = useQuery({
-    queryKey: qk.pubFts(ftsQ),
+    queryKey: qk.pubFts(ftsQ, pubIds),
     enabled: pubText && ftsQ.length >= MIN_Q,
     staleTime: Infinity, retry: false,
-    queryFn: () => searchPubs(ftsQ),
+    queryFn: () => searchPubs(ftsQ, pubIds),
   });
-  const pubHits = useMemo(() => filterHits(pubFts.data ?? [], withData, st),
-    [pubFts.data, itemsKey, filterK]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pubHits = pubFts.data ?? [];
 
   // "exact phrase", -exclude and series:GQ — the same parser the publication BM25 path uses, so one
   // box speaks one language across all three corpora.

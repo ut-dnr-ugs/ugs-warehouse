@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ItemRef } from "@/catalog/browse";
 import {
-  activeChips, activeGroups, applyFacets, bboxIntersects, CLEAR_ALL, DEFAULT_DISCOVERY, type DiscoveryState,
-  discoverable, discoveryPatch, effectiveSort, extractFacets, filterByViewport, filterHits, filterResults, GEOM_HAS, GEOM_NONE,
+  activeChips, activeGroups, allowedPubIds, applyFacets, bboxIntersects, CLEAR_ALL, DEFAULT_DISCOVERY, type DiscoveryState,
+  discoverable, discoveryPatch, effectiveSort, extractFacets, filterByViewport, filterResults, GEOM_HAS, GEOM_NONE,
   byOverlap, drawable, overlapScore, placeArea, parseDiscovery, reliefs, withSelected, scaleBucket, sortItems,
   typeOf, yearBins, yearSpan,
 } from "./discovery-model";
@@ -369,10 +369,9 @@ describe("year range", () => {
     expect(ids({ scales: ["24k"] })).toEqual(["M-1", "M-3"]);
   });
 
-  it("applies the filters to full-text hits by pub id", () => {
-    const hits = [{ id: "m-1" }, { id: "M-2" }, { id: "NOT-LOADED" }];
-    expect(filterHits(hits, pubs, DEFAULT_DISCOVERY)).toBe(hits);
-    expect(filterHits(hits, pubs, { ...DEFAULT_DISCOVERY, years: [1990, 2010] })).toEqual([{ id: "M-2" }]);
+  it("gives the full-text search the ids of the pubs that pass the filters", () => {
+    expect(allowedPubIds(pubs, DEFAULT_DISCOVERY)).toBeNull();
+    expect(allowedPubIds(pubs, { ...DEFAULT_DISCOVERY, years: [1990, 2010] })).toEqual(["M-2", "M-3"]);
   });
 
   it("bins years for the histogram", () => {
