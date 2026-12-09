@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.19.0](https://github.com/ut-dnr-ugs/ugs-warehouse/compare/v1.18.1...v1.19.0) (2026-12-09)
+
+
+### Features
+
+* **vector:** discover the gwportal mart schema ([139eda6](https://github.com/ut-dnr-ugs/ugs-warehouse/commit/139eda64cb94a09c436d701655303186d4d29b09))
+
 ## [1.18.1](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.18.0...v1.18.1) (2026-11-03)
 
 
