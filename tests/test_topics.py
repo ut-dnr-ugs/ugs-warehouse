@@ -94,4 +94,4 @@ def test_real_topic_names_still_accepted():
 def test_skip_gate_membership():
     # The service acks+skips schemas not in MART_SCHEMAS (e.g. separate DB).
     assert "public" not in MART_SCHEMAS
-    assert {"hazards", "emp", "gengis", "wetlands", "mapping", "geochron", "boreholes", "gwportal"} <= set(MART_SCHEMAS)
+    assert {"hazards", "emp", "gengis", "wetlands", "mapping", "geochron", "boreholes", "gwportal", "ufn"} <= set(MART_SCHEMAS)

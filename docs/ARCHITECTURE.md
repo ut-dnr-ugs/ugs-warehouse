@@ -60,7 +60,7 @@ The warehouse does not own the data. dataELT (the ugs-ingest project) runs a dbt
 bronze → silver → gold — and publishes gold as Postgres serving tables.
 
 - Source of truth: Cloud SQL Postgres `seamlessgeolmap`, one `{schema}.{topic}_current` table per topic.
-- Mart schemas scanned: `hazards`, `emp`, `gengis`, `wetlands`, `mapping`, `geochron`, `boreholes`.
+- Mart schemas scanned: `hazards`, `emp`, `gengis`, `wetlands`, `mapping`, `geochron`, `boreholes`, `ufn`.
 - `gwportal` lives in a separate DB and is intentionally skipped.
 
 ### ② Ingest trigger — Pub/Sub #418 🟩
