@@ -8,6 +8,7 @@ ufn_flux_stations STAC item as an aspatial related asset.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import tempfile
@@ -122,6 +123,8 @@ def compact_readings(
         return None, 0, []
 
     con = duckdb.connect()
+    max_mem = os.environ.get("DUCKDB_MAX_MEMORY", "128MB")
+    con.execute(f"SET max_memory='{max_mem}';")
     _setup_duckdb_gcs(con)
 
     # Read and normalize: extract site_id, normalize timestamp, deduplicate on (site_id, timestamp)
@@ -189,6 +192,19 @@ def compact_readings(
                 file_meta.size if file_meta else 0,
             )
 
+            # Upload a tiny JSON sidecar with metadata to avoid pyarrow dependency in the read path
+            local_json = os.path.join(tmpdir, "ufn_flux_readings.json")
+            with open(local_json, "w") as f:
+                json.dump({"row_count": row_count, "columns": cols}, f)
+            meta_path = dest_path.replace(".parquet", ".json")
+            gcs.upload(
+                local_json,
+                meta_path,
+                content_type="application/json",
+                cache_control=gcs.CACHE_MUTABLE,
+            )
+            log.info("Uploaded metadata sidecar to gs://%s/%s", config.BUCKET, meta_path)
+
     con.close()
     return file_meta, row_count, cols
 
@@ -232,24 +248,37 @@ def resolve_readings_asset() -> dict[str, dict]:
     meta = gcs.get_file_meta(REL_PATH)
     cols = None
     row_count = None
-    try:
-        import pyarrow.parquet as pq
 
-        with gcs.open_reader(REL_PATH) as f:
-            pf = pq.ParquetFile(f)
-            row_count = pf.metadata.num_rows
-            cols = []
-            for field in pf.schema.to_arrow_schema():
-                entry = {
-                    "name": field.name,
-                    "type": stac.table_type(field.type),
-                }
-                desc = _COLUMN_DESCRIPTIONS.get(field.name)
-                if desc:
-                    entry["description"] = desc
-                cols.append(entry)
-    except Exception as e:  # noqa: BLE001
-        log.warning("Failed to read Parquet metadata for %s: %s", REL_PATH, e)
+    # Try reading from the lightweight JSON sidecar first to avoid pyarrow dependency
+    meta_path = REL_PATH.replace(".parquet", ".json")
+    if gcs.exists(meta_path):
+        try:
+            payload = json.loads(gcs.get_bytes(meta_path))
+            cols = payload.get("columns")
+            row_count = payload.get("row_count")
+        except Exception as e:  # noqa: BLE001
+            log.warning("Failed to read JSON metadata sidecar for %s: %s", meta_path, e)
+
+    # Fallback to pyarrow if the sidecar is missing or unreadable
+    if cols is None or row_count is None:
+        try:
+            import pyarrow.parquet as pq
+
+            with gcs.open_reader(REL_PATH) as f:
+                pf = pq.ParquetFile(f)
+                row_count = pf.metadata.num_rows
+                cols = []
+                for field in pf.schema.to_arrow_schema():
+                    entry = {
+                        "name": field.name,
+                        "type": stac.table_type(field.type),
+                    }
+                    desc = _COLUMN_DESCRIPTIONS.get(field.name)
+                    if desc:
+                        entry["description"] = desc
+                    cols.append(entry)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Failed to read Parquet metadata for %s: %s", REL_PATH, e)
 
     return {ASSET_KEY: related_asset(meta=meta, cols=cols, row_count=row_count)}
 

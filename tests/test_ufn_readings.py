@@ -45,15 +45,41 @@ def test_resolve_readings_asset_when_missing(monkeypatch):
     assert ufn_readings.resolve_readings_asset() == {}
 
 
-def test_resolve_readings_asset_when_present(monkeypatch):
-    """When the compacted parquet exists in GCS, return the asset keyed by ufn_flux_readings."""
+def test_resolve_readings_asset_from_json_sidecar(monkeypatch):
+    """When the JSON metadata sidecar exists, read columns and row count from it directly."""
+    import json
+
+    sidecar_data = {
+        "row_count": 500,
+        "columns": [
+            {"name": "site_id", "type": "string"},
+            {"name": "timestamp", "type": "timestamp"},
+        ],
+    }
+    monkeypatch.setattr(gcs, "exists", lambda path: True)
+    monkeypatch.setattr(gcs, "get_file_meta", lambda path: gcs.FileMeta(size=1234, checksum="h1"))
+    monkeypatch.setattr(gcs, "get_bytes", lambda path: json.dumps(sidecar_data).encode("utf-8"))
+
+    res = ufn_readings.resolve_readings_asset()
+    assert "ufn_flux_readings" in res
+    asset = res["ufn_flux_readings"]
+    assert asset["file:size"] == 1234
+    assert asset["table:row_count"] == 500
+    assert len(asset["table:columns"]) == 2
+    assert asset["table:columns"][0]["name"] == "site_id"
+
+
+def test_resolve_readings_asset_fallback_pyarrow(monkeypatch):
+    """When JSON sidecar is absent, fallback to reading Parquet footer via pyarrow."""
     import datetime
     import io
 
-    monkeypatch.setattr(gcs, "exists", lambda path: True)
+    # Parquet exists, sidecar does not
+    monkeypatch.setattr(
+        gcs, "exists", lambda path: path.endswith(".parquet")
+    )
     monkeypatch.setattr(gcs, "get_file_meta", lambda path: gcs.FileMeta(size=999, checksum="hash"))
 
-    # Mock open_reader with a real in-memory parquet file
     buf = io.BytesIO()
     table = pa.table({
         "site_id": ["wellington"],
