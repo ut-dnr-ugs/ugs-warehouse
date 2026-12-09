@@ -148,6 +148,7 @@ def compact_readings(
                 SELECT
                     NULLIF(CASE
                         WHEN filename LIKE '%station=%' THEN regexp_extract(filename, 'station=([^/]+)', 1)
+                        WHEN filename LIKE 'gs://%' THEN regexp_extract(filename, 'gs://[^/]+/([^/]+)/', 1)
                         ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1)
                     END, '') AS site_id,
                     TRY_CAST(_ts AS TIMESTAMP) AS timestamp,
