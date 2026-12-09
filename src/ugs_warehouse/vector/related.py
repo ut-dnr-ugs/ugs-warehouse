@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import tempfile
 
 from ..core import config, gcs, identifiers, stac
@@ -278,12 +279,12 @@ def resolve(topic: Topic) -> dict:
             from . import ufn_readings
             result["assets"].update(ufn_readings.resolve_readings_asset())
         except Exception as e:  # noqa: BLE001
-            print(f"[{topic.fqn}] ufn_readings asset SKIP: {e}")
+            print(f"[{topic.fqn}] ufn_readings asset SKIP: {e}", file=sys.stderr)
 
     try:
         con = source._connect()
     except Exception as e:  # noqa: BLE001
-        print(f"[{topic.fqn}] relationships SKIP: {e}")
+        print(f"[{topic.fqn}] relationships SKIP: {e}", file=sys.stderr)
         return result
 
     try:
@@ -291,7 +292,7 @@ def resolve(topic: Topic) -> dict:
         _incoming(con, topic, stem, result)
         return result
     except Exception as e:  # noqa: BLE001 — relationships never block the parent ingest
-        print(f"[{topic.fqn}] relationships SKIP: {e}")
+        print(f"[{topic.fqn}] relationships SKIP: {e}", file=sys.stderr)
         return result
     finally:
         con.close()
