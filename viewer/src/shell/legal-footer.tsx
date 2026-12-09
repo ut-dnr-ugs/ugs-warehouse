@@ -10,7 +10,7 @@ export const LEGAL_LINKS = [
   { href: "https://dts.utah.gov/accessibility", label: "Accessibility" },
 ];
 
-export const REPO_URL = "https://github.com/UGS-GIO/ugs-warehouse";
+export const REPO_URL = "https://github.com/ut-dnr-ugs/ugs-warehouse";
 
 export const BUILD_URL = __BUILD_SHA__ ? `${REPO_URL}/tree/${__BUILD_SHA__}` : REPO_URL;
 
