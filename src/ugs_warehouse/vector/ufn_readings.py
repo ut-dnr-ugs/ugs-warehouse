@@ -144,7 +144,6 @@ def compact_readings(
             SELECT
                 NULLIF(CASE
                     WHEN filename LIKE '%station=%' THEN regexp_extract(filename, 'station=([^/]+)', 1)
-                    WHEN filename LIKE 'gs://%' THEN regexp_extract(filename, 'gs://[^/]+/([^/]+)/', 1)
                     ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1)
                 END, '') AS site_id,
                 TRY_CAST(_ts AS TIMESTAMP) AS timestamp,
@@ -275,8 +274,9 @@ def resolve_readings_asset() -> dict[str, dict]:
             try:
                 _setup_duckdb_gcs(con)
                 parquet_url = f"gs://{config.BUCKET}/{REL_PATH}"
-                row_count = con.execute(f"SELECT count(*) FROM read_parquet('{parquet_url}')").fetchone()[0]
-                cols = _table_columns(con, f"read_parquet('{parquet_url}')")
+                con.execute(f"CREATE TEMPORARY VIEW p_view AS SELECT * FROM read_parquet('{parquet_url}')")
+                row_count = con.execute("SELECT count(*) FROM p_view").fetchone()[0]
+                cols = _table_columns(con, "p_view")
             finally:
                 con.close()
         except Exception as e:  # noqa: BLE001
