@@ -69,26 +69,19 @@ def test_resolve_readings_asset_from_json_sidecar(monkeypatch):
     assert asset["table:columns"][0]["name"] == "site_id"
 
 
-def test_resolve_readings_asset_fallback_pyarrow(monkeypatch):
-    """When JSON sidecar is absent, fallback to reading Parquet footer via pyarrow."""
-    import datetime
-    import io
-
-    # Parquet exists, sidecar does not
-    monkeypatch.setattr(
-        gcs, "exists", lambda path: path.endswith(".parquet")
-    )
+def test_resolve_readings_asset_fallback_duckdb(monkeypatch):
+    """When JSON sidecar is absent, fallback to reading Parquet metadata via DuckDB."""
+    monkeypatch.setattr(gcs, "exists", lambda path: path.endswith(".parquet"))
     monkeypatch.setattr(gcs, "get_file_meta", lambda path: gcs.FileMeta(size=999, checksum="hash"))
 
-    buf = io.BytesIO()
-    table = pa.table({
-        "site_id": ["wellington"],
-        "timestamp": [datetime.datetime(2026, 8, 1, 12, 0)],
-        "FC_mass": [1.23],
-    })
-    pq.write_table(table, buf)
-    buf.seek(0)
-    monkeypatch.setattr(gcs, "open_reader", lambda path: io.BytesIO(buf.getvalue()))
+    mock_con = MagicMock()
+    mock_con.execute.return_value.fetchone.return_value = [1]
+    mock_con.execute.return_value.fetchall.return_value = [
+        ("site_id", "VARCHAR"),
+        ("timestamp", "TIMESTAMP"),
+        ("FC_mass", "DOUBLE"),
+    ]
+    monkeypatch.setattr(duckdb, "connect", lambda: mock_con)
 
     res = ufn_readings.resolve_readings_asset()
     assert "ufn_flux_readings" in res

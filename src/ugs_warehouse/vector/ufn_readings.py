@@ -123,89 +123,88 @@ def compact_readings(
         return None, 0, []
 
     con = duckdb.connect()
-    max_mem = os.environ.get("DUCKDB_MAX_MEMORY", "128MB")
-    con.execute(f"SET max_memory='{max_mem}';")
-    _setup_duckdb_gcs(con)
+    try:
+        max_mem = os.environ.get("DUCKDB_MAX_MEMORY", "128MB")
+        con.execute(f"SET max_memory='{max_mem}';")
+        _setup_duckdb_gcs(con)
 
-    # Read and normalize: extract site_id, normalize timestamp, deduplicate on (site_id, timestamp)
-    log.info("Compacting %d raw files with DuckDB...", len(files))
-    con.execute(
-        """
-        CREATE TEMPORARY TABLE raw_stage AS
-        SELECT
-            CASE
-                WHEN filename LIKE '%station=%' THEN regexp_extract(filename, 'station=([^/]+)', 1)
-                WHEN filename LIKE 'gs://%' THEN regexp_extract(filename, 'gs://[^/]+/([^/]+)/', 1)
-                ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1)
-            END AS site_id,
-            TRY_CAST(_ts AS TIMESTAMP) AS timestamp,
-            filename,
-            * EXCLUDE (filename, _ts)
-        FROM read_parquet(?, filename=true, union_by_name=true);
-        """,
-        [files],
-    )
+        # Read and normalize: extract site_id, normalize timestamp, deduplicate on (site_id, timestamp)
+        log.info("Compacting %d raw files with DuckDB...", len(files))
+        con.execute(
+            """
+            CREATE TEMPORARY TABLE raw_stage AS
+            SELECT
+                CASE
+                    WHEN filename LIKE '%station=%' THEN regexp_extract(filename, 'station=([^/]+)', 1)
+                    WHEN filename LIKE 'gs://%' THEN regexp_extract(filename, 'gs://[^/]+/([^/]+)/', 1)
+                    ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1)
+                END AS site_id,
+                TRY_CAST(_ts AS TIMESTAMP) AS timestamp,
+                filename,
+                * EXCLUDE (filename, _ts)
+            FROM read_parquet(?, filename=true, union_by_name=true);
+            """,
+            [files],
+        )
 
-    con.execute(
-        """
-        CREATE TEMPORARY TABLE compacted_readings AS
-        SELECT * EXCLUDE (filename)
-        FROM raw_stage
-        WHERE site_id IS NOT NULL AND timestamp IS NOT NULL
-        QUALIFY ROW_NUMBER() OVER (
-            PARTITION BY site_id, timestamp
-            ORDER BY filename DESC
-        ) = 1
-        ORDER BY site_id, timestamp;
-        """
-    )
+        con.execute(
+            """
+            CREATE TEMPORARY TABLE compacted_readings AS
+            SELECT * EXCLUDE (filename)
+            FROM raw_stage
+            WHERE site_id IS NOT NULL AND timestamp IS NOT NULL
+            QUALIFY ROW_NUMBER() OVER (
+                PARTITION BY site_id, timestamp
+                ORDER BY filename DESC
+            ) = 1
+            ORDER BY site_id, timestamp;
+            """
+        )
 
-    row_count = con.execute("SELECT count(*) FROM compacted_readings").fetchone()[0]
-    stations = con.execute(
-        "SELECT site_id, count(*), min(timestamp), max(timestamp) "
-        "FROM compacted_readings GROUP BY site_id ORDER BY site_id"
-    ).fetchall()
-    log.info("Compacted into %d rows across %d stations", row_count, len(stations))
-    for st, cnt, min_t, max_t in stations:
-        log.info("  %s: %d rows (%s to %s)", st, cnt, min_t, max_t)
+        row_count = con.execute("SELECT count(*) FROM compacted_readings").fetchone()[0]
+        stations = con.execute(
+            "SELECT site_id, count(*), min(timestamp), max(timestamp) "
+            "FROM compacted_readings GROUP BY site_id ORDER BY site_id"
+        ).fetchall()
+        log.info("Compacted into %d rows across %d stations", row_count, len(stations))
+        for st, cnt, min_t, max_t in stations:
+            log.info("  %s: %d rows (%s to %s)", st, cnt, min_t, max_t)
 
-    cols = _table_columns(con, "compacted_readings")
+        cols = _table_columns(con, "compacted_readings")
 
-    file_meta = None
-    if not dry_run and row_count > 0:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            local_parquet = os.path.join(tmpdir, "ufn_flux_readings.parquet")
-            con.execute(
-                f"COPY compacted_readings TO '{local_parquet}' (FORMAT PARQUET, COMPRESSION ZSTD)"
-            )
-            file_meta = gcs.upload(
-                local_parquet,
-                dest_path,
-                content_type=config.PARQUET_MIME,
-                cache_control=gcs.CACHE_MUTABLE,
-            )
-            log.info(
-                "Uploaded %s to gs://%s/%s (%d bytes)",
-                local_parquet,
-                config.BUCKET,
-                dest_path,
-                file_meta.size if file_meta else 0,
-            )
+        file_meta = None
+        if not dry_run and row_count > 0:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                local_parquet = os.path.join(tmpdir, "ufn_flux_readings.parquet")
+                con.execute(
+                    f"COPY compacted_readings TO '{local_parquet}' (FORMAT PARQUET, COMPRESSION ZSTD)"
+                )
+                file_meta = gcs.upload(
+                    local_parquet,
+                    dest_path,
+                    content_type=config.PARQUET_MIME,
+                    cache_control=gcs.CACHE_MUTABLE,
+                )
+                log.info(
+                    "Uploaded %s to gs://%s/%s (%d bytes)",
+                    local_parquet,
+                    config.BUCKET,
+                    dest_path,
+                    file_meta.size if file_meta else 0,
+                )
 
-            # Upload a tiny JSON sidecar with metadata to avoid pyarrow dependency in the read path
-            local_json = os.path.join(tmpdir, "ufn_flux_readings.json")
-            with open(local_json, "w") as f:
-                json.dump({"row_count": row_count, "columns": cols}, f)
-            meta_path = dest_path.replace(".parquet", ".json")
-            gcs.upload(
-                local_json,
-                meta_path,
-                content_type="application/json",
-                cache_control=gcs.CACHE_MUTABLE,
-            )
-            log.info("Uploaded metadata sidecar to gs://%s/%s", config.BUCKET, meta_path)
+                # Upload a tiny JSON sidecar with metadata to avoid pyarrow dependency in the read path
+                meta_path = dest_path.replace(".parquet", ".json")
+                gcs.put_bytes(
+                    json.dumps({"row_count": row_count, "columns": cols}).encode("utf-8"),
+                    meta_path,
+                    content_type="application/json",
+                    cache_control=gcs.CACHE_MUTABLE,
+                )
+                log.info("Uploaded metadata sidecar to gs://%s/%s", config.BUCKET, meta_path)
+    finally:
+        con.close()
 
-    con.close()
     return file_meta, row_count, cols
 
 
@@ -259,24 +258,17 @@ def resolve_readings_asset() -> dict[str, dict]:
         except Exception as e:  # noqa: BLE001
             log.warning("Failed to read JSON metadata sidecar for %s: %s", meta_path, e)
 
-    # Fallback to pyarrow if the sidecar is missing or unreadable
+    # Fallback to DuckDB if the sidecar is missing or unreadable
     if cols is None or row_count is None:
         try:
-            import pyarrow.parquet as pq
-
-            with gcs.open_reader(REL_PATH) as f:
-                pf = pq.ParquetFile(f)
-                row_count = pf.metadata.num_rows
-                cols = []
-                for field in pf.schema.to_arrow_schema():
-                    entry = {
-                        "name": field.name,
-                        "type": stac.table_type(field.type),
-                    }
-                    desc = _COLUMN_DESCRIPTIONS.get(field.name)
-                    if desc:
-                        entry["description"] = desc
-                    cols.append(entry)
+            con = duckdb.connect()
+            try:
+                _setup_duckdb_gcs(con)
+                parquet_url = f"gs://{config.BUCKET}/{REL_PATH}"
+                row_count = con.execute(f"SELECT count(*) FROM read_parquet('{parquet_url}')").fetchone()[0]
+                cols = _table_columns(con, f"read_parquet('{parquet_url}')")
+            finally:
+                con.close()
         except Exception as e:  # noqa: BLE001
             log.warning("Failed to read Parquet metadata for %s: %s", REL_PATH, e)
 
