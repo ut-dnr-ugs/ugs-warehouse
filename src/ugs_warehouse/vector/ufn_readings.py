@@ -89,9 +89,14 @@ def _setup_duckdb_gcs(con: duckdb.DuckDBPyConnection) -> None:
     con.register_filesystem(filesystem("gs"))
 
 
-def _table_columns(con: duckdb.DuckDBPyConnection, table_name: str) -> list[dict]:
-    """Generate STAC Table extension columns metadata from a DuckDB table."""
-    schema_info = con.execute(f"DESCRIBE {table_name}").fetchall()
+def _table_columns(
+    con: duckdb.DuckDBPyConnection, table_name_or_query: str, params: list | None = None
+) -> list[dict]:
+    """Generate STAC Table extension columns metadata from a DuckDB table or query."""
+    if params:
+        schema_info = con.execute(f"DESCRIBE {table_name_or_query}", params).fetchall()
+    else:
+        schema_info = con.execute(f"DESCRIBE {table_name_or_query}").fetchall()
     columns = []
     for col_name, col_type, *_ in schema_info:
         entry: dict[str, str] = {"name": col_name, "type": stac.table_type(str(col_type))}
@@ -140,24 +145,19 @@ def compact_readings(
 
         con.execute(
             f"""
-            CREATE TEMPORARY TABLE raw_stage AS
-            SELECT
-                NULLIF(CASE
-                    WHEN filename LIKE '%station=%' THEN regexp_extract(filename, 'station=([^/]+)', 1)
-                    ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1)
-                END, '') AS site_id,
-                TRY_CAST(_ts AS TIMESTAMP) AS timestamp,
-                {rec_select}
-                filename,
-                * EXCLUDE {exclude_cols}
-            FROM read_parquet(?, filename=true, union_by_name=true);
-            """,
-            [files],
-        )
-
-        con.execute(
-            """
             CREATE TEMPORARY TABLE compacted_readings AS
+            WITH raw_stage AS (
+                SELECT
+                    NULLIF(CASE
+                        WHEN filename LIKE '%station=%' THEN regexp_extract(filename, 'station=([^/]+)', 1)
+                        ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1)
+                    END, '') AS site_id,
+                    TRY_CAST(_ts AS TIMESTAMP) AS timestamp,
+                    {rec_select}
+                    filename,
+                    * EXCLUDE {exclude_cols}
+                FROM read_parquet(?, filename=true, union_by_name=true)
+            )
             SELECT * EXCLUDE (filename)
             FROM raw_stage
             WHERE site_id IS NOT NULL AND timestamp IS NOT NULL
@@ -166,7 +166,8 @@ def compact_readings(
                 ORDER BY filename DESC
             ) = 1
             ORDER BY site_id, timestamp;
-            """
+            """,
+            [files],
         )
 
         row_count = con.execute("SELECT count(*) FROM compacted_readings").fetchone()[0]
@@ -276,9 +277,8 @@ def resolve_readings_asset() -> dict[str, dict]:
                 con.execute(f"SET max_memory='{max_mem}';")
                 _setup_duckdb_gcs(con)
                 parquet_url = f"gs://{config.BUCKET}/{REL_PATH}"
-                con.execute("CREATE TEMPORARY TABLE p_table AS SELECT * FROM read_parquet(?)", [parquet_url])
-                row_count = con.execute("SELECT count(*) FROM p_table").fetchone()[0]
-                cols = _table_columns(con, "p_table")
+                row_count = con.execute("SELECT count(*) FROM read_parquet(?)", [parquet_url]).fetchone()[0]
+                cols = _table_columns(con, "SELECT * FROM read_parquet(?) LIMIT 0", [parquet_url])
             finally:
                 con.close()
         except Exception as e:  # noqa: BLE001
