@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import tempfile
 
 from ..core import config, gcs, identifiers, stac
@@ -270,16 +271,28 @@ def resolve(topic: Topic) -> dict:
     `assets` merge into the item's assets, `links` into its links, `foreign_keys` onto the item's
     own `data` asset. Empty pieces when the registry/grant/relationships are absent (incremental).
     """
-    empty = {"assets": {}, "links": [], "foreign_keys": []}
     stem = topic.stem
-    con = source._connect()
+    result: dict = {"assets": {}, "links": [], "foreign_keys": []}
+
+    if stem == "ufn_flux_stations":
+        try:
+            from . import ufn_readings
+            result["assets"].update(ufn_readings.resolve_readings_asset())
+        except Exception as e:  # noqa: BLE001
+            print(f"[{topic.fqn}] ufn_readings asset SKIP: {e}", file=sys.stderr)
+
     try:
-        result: dict = {"assets": {}, "links": [], "foreign_keys": []}
+        con = source._connect()
+    except Exception as e:  # noqa: BLE001
+        print(f"[{topic.fqn}] relationships SKIP: {e}", file=sys.stderr)
+        return result
+
+    try:
         _outgoing(con, topic, stem, result)
         _incoming(con, topic, stem, result)
         return result
     except Exception as e:  # noqa: BLE001 — relationships never block the parent ingest
-        print(f"[{topic.fqn}] relationships SKIP: {e}")
-        return empty
+        print(f"[{topic.fqn}] relationships SKIP: {e}", file=sys.stderr)
+        return result
     finally:
         con.close()
