@@ -17,8 +17,7 @@ from dataclasses import dataclass
 from ..core import identifiers
 
 # The dbt serving schemas discovery scans. Must match the real Postgres schema names
-# (per dataELT #418: it's `gengis`, not `gen_gis`). `gwportal` is omitted — it lives in a
-# separate DB, so the mapping-db discovery sweep can't reach it (needs its own connection).
+# in seamlessgeolmap (for example `gengis`, not `gen_gis`).
 MART_SCHEMAS: tuple[str, ...] = (
     "hazards", "emp", "gengis", "wetlands", "mapping", "geochron", "boreholes", "gwportal", "ufn",
 )
