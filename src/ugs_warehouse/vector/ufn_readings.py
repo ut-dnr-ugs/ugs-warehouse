@@ -130,8 +130,16 @@ def compact_readings(
 
         # Read and normalize: extract site_id, normalize timestamp, deduplicate on (site_id, timestamp)
         log.info("Compacting %d raw files with DuckDB...", len(files))
+        probe = con.execute(
+            "DESCRIBE SELECT * FROM read_parquet(?, filename=true, union_by_name=true) LIMIT 0",
+            [files],
+        ).fetchall()
+        has_rec = any(r[0] == "_record_no" for r in probe)
+        rec_select = "TRY_CAST(_record_no AS BIGINT) AS record_no," if has_rec else ""
+        exclude_cols = "(filename, _ts, _record_no)" if has_rec else "(filename, _ts)"
+
         con.execute(
-            """
+            f"""
             CREATE TEMPORARY TABLE raw_stage AS
             SELECT
                 CASE
@@ -140,8 +148,9 @@ def compact_readings(
                     ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1)
                 END AS site_id,
                 TRY_CAST(_ts AS TIMESTAMP) AS timestamp,
+                {rec_select}
                 filename,
-                * EXCLUDE (filename, _ts)
+                * EXCLUDE {exclude_cols}
             FROM read_parquet(?, filename=true, union_by_name=true);
             """,
             [files],
@@ -241,22 +250,23 @@ def related_asset(
 
 def resolve_readings_asset() -> dict[str, dict]:
     """Called during STAC item resolution: return the readings asset if the compacted file exists."""
-    if not gcs.exists(REL_PATH):
+    meta = gcs.get_file_meta(REL_PATH)
+    if meta is None:
         return {}
 
-    meta = gcs.get_file_meta(REL_PATH)
     cols = None
     row_count = None
 
-    # Try reading from the lightweight JSON sidecar first to avoid pyarrow dependency
+    # Try reading from the lightweight JSON sidecar first to avoid DuckDB scan
     meta_path = REL_PATH.replace(".parquet", ".json")
-    if gcs.exists(meta_path):
-        try:
-            payload = json.loads(gcs.get_bytes(meta_path))
-            cols = payload.get("columns")
-            row_count = payload.get("row_count")
-        except Exception as e:  # noqa: BLE001
-            log.warning("Failed to read JSON metadata sidecar for %s: %s", meta_path, e)
+    try:
+        payload = json.loads(gcs.get_bytes(meta_path))
+        cols = payload.get("columns")
+        row_count = payload.get("row_count")
+    except FileNotFoundError:
+        pass
+    except Exception as e:  # noqa: BLE001
+        log.warning("Failed to read JSON metadata sidecar for %s: %s", meta_path, e)
 
     # Fallback to DuckDB if the sidecar is missing or unreadable
     if cols is None or row_count is None:

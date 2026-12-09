@@ -41,7 +41,7 @@ def test_related_asset_shape():
 
 def test_resolve_readings_asset_when_missing(monkeypatch):
     """When the compacted parquet does not exist in GCS, return empty asset dict."""
-    monkeypatch.setattr(gcs, "exists", lambda path: False)
+    monkeypatch.setattr(gcs, "get_file_meta", lambda path: None)
     assert ufn_readings.resolve_readings_asset() == {}
 
 
@@ -56,7 +56,6 @@ def test_resolve_readings_asset_from_json_sidecar(monkeypatch):
             {"name": "timestamp", "type": "timestamp"},
         ],
     }
-    monkeypatch.setattr(gcs, "exists", lambda path: True)
     monkeypatch.setattr(gcs, "get_file_meta", lambda path: gcs.FileMeta(size=1234, checksum="h1"))
     monkeypatch.setattr(gcs, "get_bytes", lambda path: json.dumps(sidecar_data).encode("utf-8"))
 
@@ -71,8 +70,8 @@ def test_resolve_readings_asset_from_json_sidecar(monkeypatch):
 
 def test_resolve_readings_asset_fallback_duckdb(monkeypatch):
     """When JSON sidecar is absent, fallback to reading Parquet metadata via DuckDB."""
-    monkeypatch.setattr(gcs, "exists", lambda path: path.endswith(".parquet"))
     monkeypatch.setattr(gcs, "get_file_meta", lambda path: gcs.FileMeta(size=999, checksum="hash"))
+    monkeypatch.setattr(gcs, "get_bytes", MagicMock(side_effect=FileNotFoundError))
 
     mock_con = MagicMock()
     mock_con.execute.return_value.fetchone.return_value = [1]
@@ -141,8 +140,16 @@ def test_compact_readings_deduplication_and_normalization():
         pq.write_table(table2, file2)
 
         con = duckdb.connect()
+        probe = con.execute(
+            "DESCRIBE SELECT * FROM read_parquet(?, filename=true, union_by_name=true) LIMIT 0",
+            [[file1, file2]],
+        ).fetchall()
+        has_rec = any(r[0] == "_record_no" for r in probe)
+        rec_select = "TRY_CAST(_record_no AS BIGINT) AS record_no," if has_rec else ""
+        exclude_cols = "(filename, _ts, _record_no)" if has_rec else "(filename, _ts)"
+
         con.execute(
-            """
+            f"""
             CREATE TEMPORARY TABLE raw_stage AS
             SELECT
                 CASE
@@ -151,8 +158,9 @@ def test_compact_readings_deduplication_and_normalization():
                     ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1)
                 END AS site_id,
                 TRY_CAST(_ts AS TIMESTAMP) AS timestamp,
+                {rec_select}
                 filename,
-                * EXCLUDE (filename, _ts)
+                * EXCLUDE {exclude_cols}
             FROM read_parquet(?, filename=true, union_by_name=true);
             """,
             [[file1, file2]],
@@ -172,7 +180,7 @@ def test_compact_readings_deduplication_and_normalization():
             """
         )
 
-        rows = con.execute("SELECT site_id, timestamp, FC_mass, LE FROM compacted_readings").fetchall()
+        rows = con.execute("SELECT site_id, timestamp, record_no, FC_mass, LE FROM compacted_readings").fetchall()
         # Expect 3 unique timestamps (12:00, 12:30, 13:00)
         assert len(rows) == 3
         assert rows[0][0] == "wellington"
@@ -180,6 +188,8 @@ def test_compact_readings_deduplication_and_normalization():
         assert rows[2][0] == "wellington"
         # Ordered by timestamp
         assert rows[0][1] < rows[1][1] < rows[2][1]
+        # Verify record_no normalized from _record_no (first row had _record_no=1)
+        assert rows[0][2] == 1
         # Verify deterministic deduplication kept the latest file's value (25.0 from file2 vs 20.0 from file1)
-        assert rows[1][3] == 25.0
+        assert rows[1][4] == 25.0
         con.close()
