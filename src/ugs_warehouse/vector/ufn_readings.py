@@ -80,13 +80,17 @@ def list_raw_files(bucket: str = RAW_BUCKET) -> list[str]:
     return paths
 
 
-def _setup_duckdb_gcs(con: duckdb.DuckDBPyConnection) -> None:
-    """Register the obstore fsspec adapter on DuckDB for ADC-authenticated GCS reads."""
+def _connect_duckdb() -> duckdb.DuckDBPyConnection:
+    """Connect to DuckDB with memory cap and obstore GCS filesystem adapter registered."""
     from fsspec import filesystem
     from obstore.fsspec import register as register_obstore
 
+    con = duckdb.connect()
+    max_mem = os.environ.get("DUCKDB_MAX_MEMORY", "128MB")
+    con.execute(f"SET max_memory='{max_mem}';")
     register_obstore("gs")
     con.register_filesystem(filesystem("gs"))
+    return con
 
 
 def _table_columns(con: duckdb.DuckDBPyConnection, table_name_or_query: str) -> list[dict]:
@@ -122,12 +126,8 @@ def compact_readings(
         log.warning("No raw files found in gs://%s to compact", bucket)
         return None, 0, []
 
-    con = duckdb.connect()
+    con = _connect_duckdb()
     try:
-        max_mem = os.environ.get("DUCKDB_MAX_MEMORY", "128MB")
-        con.execute(f"SET max_memory='{max_mem}';")
-        _setup_duckdb_gcs(con)
-
         # Read and normalize: extract site_id, normalize timestamp, deduplicate on (site_id, timestamp)
         log.info("Compacting %d raw files with DuckDB...", len(files))
         con.execute(
@@ -269,11 +269,8 @@ def resolve_readings_asset() -> dict[str, dict]:
     # Fallback to DuckDB if the sidecar is missing or unreadable
     if cols is None or row_count is None:
         try:
-            con = duckdb.connect()
+            con = _connect_duckdb()
             try:
-                max_mem = os.environ.get("DUCKDB_MAX_MEMORY", "128MB")
-                con.execute(f"SET max_memory='{max_mem}';")
-                _setup_duckdb_gcs(con)
                 parquet_url = f"gs://{config.BUCKET}/{REL_PATH}"
                 row_count = con.execute("SELECT count(*) FROM read_parquet(?)", [parquet_url]).fetchone()[0]
                 cols = _table_columns(con, f"SELECT * FROM read_parquet('{parquet_url}') LIMIT 0")
