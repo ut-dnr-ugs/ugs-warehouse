@@ -111,8 +111,10 @@ def test_related_resolve_hooks_ufn_readings(monkeypatch):
     assert resolved["assets"]["ufn_flux_readings"]["roles"] == ["data", "related"]
 
 
-def test_compact_readings_deduplication_and_normalization():
-    """Verify DuckDB compaction extracts site_id, normalizes timestamps, and deduplicates."""
+def test_compact_readings_deduplication_and_normalization(monkeypatch):
+    """Verify compact_readings extracts site_id, normalizes timestamps, and deduplicates."""
+    import shutil
+
     with tempfile.TemporaryDirectory() as tmpdir:
         # Create 2 mock parquet files with overlap in separate subdirectories
         dir1 = os.path.join(tmpdir, "station=wellington")
@@ -131,7 +133,6 @@ def test_compact_readings_deduplication_and_normalization():
         })
         pq.write_table(table1, file1)
 
-        # file2 has overlapping timestamp "2026-08-01 12:30:00" with updated LE
         table2 = pa.table({
             "_ts": ["2026-08-01 12:30:00", "2026-08-01 13:00:00"],
             "FC_mass": [2.2, 3.3],
@@ -139,57 +140,29 @@ def test_compact_readings_deduplication_and_normalization():
         })
         pq.write_table(table2, file2)
 
+        monkeypatch.setattr(ufn_readings, "list_raw_files", lambda bucket: [file1, file2])
+
+        stable_path = os.path.join(tmpdir, "uploaded.parquet")
+
+        def mock_upload(local_path, dest_path, **kwargs):
+            shutil.copy(local_path, stable_path)
+            return gcs.FileMeta(size=os.path.getsize(stable_path), checksum="mock-sha")
+
+        monkeypatch.setattr(gcs, "upload", mock_upload)
+        monkeypatch.setattr(gcs, "put_bytes", lambda *a, **kw: None)
+
+        meta, count, cols = ufn_readings.compact_readings(bucket=tmpdir, dry_run=False)
+
+        assert count == 3
         con = duckdb.connect()
-        probe = con.execute(
-            "DESCRIBE SELECT * FROM read_parquet(?, filename=true, union_by_name=true) LIMIT 0",
-            [[file1, file2]],
+        rows = con.execute(
+            f"SELECT site_id, timestamp, record_no, FC_mass, LE FROM read_parquet('{stable_path}')"
         ).fetchall()
-        has_rec = any(r[0] == "_record_no" for r in probe)
-        rec_select = "TRY_CAST(_record_no AS BIGINT) AS record_no," if has_rec else ""
-        exclude_cols = "(filename, _ts, _record_no)" if has_rec else "(filename, _ts)"
-
-        con.execute(
-            f"""
-            CREATE TEMPORARY TABLE raw_stage AS
-            SELECT
-                CASE
-                    WHEN filename LIKE '%station=%' THEN regexp_extract(filename, 'station=([^/]+)', 1)
-                    WHEN filename LIKE 'gs://%' THEN regexp_extract(filename, 'gs://[^/]+/([^/]+)/', 1)
-                    ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1)
-                END AS site_id,
-                TRY_CAST(_ts AS TIMESTAMP) AS timestamp,
-                {rec_select}
-                filename,
-                * EXCLUDE {exclude_cols}
-            FROM read_parquet(?, filename=true, union_by_name=true);
-            """,
-            [[file1, file2]],
-        )
-
-        con.execute(
-            """
-            CREATE TEMPORARY TABLE compacted_readings AS
-            SELECT * EXCLUDE (filename)
-            FROM raw_stage
-            WHERE site_id IS NOT NULL AND timestamp IS NOT NULL
-            QUALIFY ROW_NUMBER() OVER (
-                PARTITION BY site_id, timestamp
-                ORDER BY filename DESC
-            ) = 1
-            ORDER BY site_id, timestamp;
-            """
-        )
-
-        rows = con.execute("SELECT site_id, timestamp, record_no, FC_mass, LE FROM compacted_readings").fetchall()
-        # Expect 3 unique timestamps (12:00, 12:30, 13:00)
         assert len(rows) == 3
         assert rows[0][0] == "wellington"
         assert rows[1][0] == "wellington"
         assert rows[2][0] == "wellington"
-        # Ordered by timestamp
         assert rows[0][1] < rows[1][1] < rows[2][1]
-        # Verify record_no normalized from _record_no (first row had _record_no=1)
         assert rows[0][2] == 1
-        # Verify deterministic deduplication kept the latest file's value (25.0 from file2 vs 20.0 from file1)
         assert rows[1][4] == 25.0
         con.close()
