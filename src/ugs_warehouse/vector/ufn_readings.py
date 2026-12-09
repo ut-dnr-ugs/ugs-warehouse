@@ -201,7 +201,7 @@ def compact_readings(
                 )
 
                 # Upload a tiny JSON sidecar with metadata to avoid pyarrow dependency in the read path
-                meta_path = dest_path.replace(".parquet", ".json")
+                meta_path = f"{os.path.splitext(dest_path)[0]}.json"
                 gcs.put_bytes(
                     json.dumps({"row_count": row_count, "columns": cols}).encode("utf-8"),
                     meta_path,
@@ -256,7 +256,7 @@ def resolve_readings_asset() -> dict[str, dict]:
     row_count = None
 
     # Try reading from the lightweight JSON sidecar first to avoid DuckDB scan
-    meta_path = REL_PATH.replace(".parquet", ".json")
+    meta_path = f"{os.path.splitext(REL_PATH)[0]}.json"
     try:
         payload = json.loads(gcs.get_bytes(meta_path))
         cols = payload.get("columns")
