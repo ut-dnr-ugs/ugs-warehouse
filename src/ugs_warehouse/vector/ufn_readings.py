@@ -89,14 +89,9 @@ def _setup_duckdb_gcs(con: duckdb.DuckDBPyConnection) -> None:
     con.register_filesystem(filesystem("gs"))
 
 
-def _table_columns(
-    con: duckdb.DuckDBPyConnection, table_name_or_query: str, params: list | None = None
-) -> list[dict]:
+def _table_columns(con: duckdb.DuckDBPyConnection, table_name_or_query: str) -> list[dict]:
     """Generate STAC Table extension columns metadata from a DuckDB table or query."""
-    if params:
-        schema_info = con.execute(f"DESCRIBE {table_name_or_query}", params).fetchall()
-    else:
-        schema_info = con.execute(f"DESCRIBE {table_name_or_query}").fetchall()
+    schema_info = con.execute(f"DESCRIBE {table_name_or_query}").fetchall()
     columns = []
     for col_name, col_type, *_ in schema_info:
         entry: dict[str, str] = {"name": col_name, "type": stac.table_type(str(col_type))}
@@ -135,13 +130,16 @@ def compact_readings(
 
         # Read and normalize: extract site_id, normalize timestamp, deduplicate on (site_id, timestamp)
         log.info("Compacting %d raw files with DuckDB...", len(files))
-        probe = con.execute(
-            "DESCRIBE SELECT * FROM read_parquet(?, filename=true, union_by_name=true) LIMIT 0",
+        con.execute(
+            "CREATE TEMPORARY TABLE probe_stage AS "
+            "SELECT * FROM read_parquet(?, filename=true, union_by_name=true) LIMIT 0",
             [files],
-        ).fetchall()
+        )
+        probe = con.execute("DESCRIBE probe_stage").fetchall()
         has_rec = any(r[0] == "_record_no" for r in probe)
         rec_select = "TRY_CAST(_record_no AS BIGINT) AS record_no," if has_rec else ""
         exclude_cols = "(filename, _ts, _record_no)" if has_rec else "(filename, _ts)"
+        con.execute("DROP TABLE probe_stage")
 
         con.execute(
             f"""
@@ -278,7 +276,7 @@ def resolve_readings_asset() -> dict[str, dict]:
                 _setup_duckdb_gcs(con)
                 parquet_url = f"gs://{config.BUCKET}/{REL_PATH}"
                 row_count = con.execute("SELECT count(*) FROM read_parquet(?)", [parquet_url]).fetchone()[0]
-                cols = _table_columns(con, "SELECT * FROM read_parquet(?) LIMIT 0", [parquet_url])
+                cols = _table_columns(con, f"SELECT * FROM read_parquet('{parquet_url}') LIMIT 0")
             finally:
                 con.close()
         except Exception as e:  # noqa: BLE001
