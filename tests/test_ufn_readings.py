@@ -47,12 +47,32 @@ def test_resolve_readings_asset_when_missing(monkeypatch):
 
 def test_resolve_readings_asset_when_present(monkeypatch):
     """When the compacted parquet exists in GCS, return the asset keyed by ufn_flux_readings."""
+    import datetime
+    import io
+
     monkeypatch.setattr(gcs, "exists", lambda path: True)
     monkeypatch.setattr(gcs, "get_file_meta", lambda path: gcs.FileMeta(size=999, checksum="hash"))
 
+    # Mock open_reader with a real in-memory parquet file
+    buf = io.BytesIO()
+    table = pa.table({
+        "site_id": ["wellington"],
+        "timestamp": [datetime.datetime(2026, 8, 1, 12, 0)],
+        "FC_mass": [1.23],
+    })
+    pq.write_table(table, buf)
+    buf.seek(0)
+    monkeypatch.setattr(gcs, "open_reader", lambda path: io.BytesIO(buf.getvalue()))
+
     res = ufn_readings.resolve_readings_asset()
     assert "ufn_flux_readings" in res
-    assert res["ufn_flux_readings"]["file:size"] == 999
+    asset = res["ufn_flux_readings"]
+    assert asset["file:size"] == 999
+    assert asset["table:row_count"] == 1
+    col_names = [c["name"] for c in asset["table:columns"]]
+    assert "site_id" in col_names
+    assert "timestamp" in col_names
+    assert "FC_mass" in col_names
 
 
 def test_related_resolve_hooks_ufn_readings(monkeypatch):
@@ -112,6 +132,7 @@ def test_compact_readings_deduplication_and_normalization():
                     ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1)
                 END AS site_id,
                 TRY_CAST(_ts AS TIMESTAMP) AS timestamp,
+                filename,
                 * EXCLUDE (filename, _ts)
             FROM read_parquet(?, filename=true, union_by_name=true);
             """,
@@ -121,12 +142,12 @@ def test_compact_readings_deduplication_and_normalization():
         con.execute(
             """
             CREATE TEMPORARY TABLE compacted_readings AS
-            SELECT *
+            SELECT * EXCLUDE (filename)
             FROM raw_stage
             WHERE site_id IS NOT NULL AND timestamp IS NOT NULL
             QUALIFY ROW_NUMBER() OVER (
                 PARTITION BY site_id, timestamp
-                ORDER BY timestamp DESC
+                ORDER BY filename DESC
             ) = 1
             ORDER BY site_id, timestamp;
             """
@@ -140,4 +161,6 @@ def test_compact_readings_deduplication_and_normalization():
         assert rows[2][0] == "wellington"
         # Ordered by timestamp
         assert rows[0][1] < rows[1][1] < rows[2][1]
+        # Verify deterministic deduplication kept the latest file's value (25.0 from file2 vs 20.0 from file1)
+        assert rows[1][3] == 25.0
         con.close()

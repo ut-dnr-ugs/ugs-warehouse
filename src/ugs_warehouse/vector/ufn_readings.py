@@ -70,12 +70,11 @@ _COLUMN_DESCRIPTIONS: dict[str, str] = {
 def list_raw_files(bucket: str = RAW_BUCKET) -> list[str]:
     """List all Flux_CSFormat Parquet files in the raw bucket using obstore (ADC auth)."""
     store = GCSStore(bucket)
-    entries = obs.list(store).collect()
-    paths = [
-        f"gs://{bucket}/{e['path']}"
-        for e in entries
-        if e["path"].endswith(".parquet") and "Flux_CSFormat" in e["path"] and e["size"] > 0
-    ]
+    paths = []
+    for batch in obs.list(store):
+        for e in batch:
+            if e["path"].endswith(".parquet") and "Flux_CSFormat" in e["path"] and e["size"] > 0:
+                paths.append(f"gs://{bucket}/{e['path']}")
     log.info("Found %d Flux_CSFormat files in gs://%s", len(paths), bucket)
     return paths
 
@@ -94,7 +93,7 @@ def _table_columns(con: duckdb.DuckDBPyConnection, table_name: str) -> list[dict
     schema_info = con.execute(f"DESCRIBE {table_name}").fetchall()
     columns = []
     for col_name, col_type, *_ in schema_info:
-        entry: dict[str, str] = {"name": col_name, "type": str(col_type)}
+        entry: dict[str, str] = {"name": col_name, "type": stac.table_type(str(col_type))}
         desc = _COLUMN_DESCRIPTIONS.get(col_name)
         if desc:
             entry["description"] = desc
@@ -137,6 +136,7 @@ def compact_readings(
                 ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1)
             END AS site_id,
             TRY_CAST(_ts AS TIMESTAMP) AS timestamp,
+            filename,
             * EXCLUDE (filename, _ts)
         FROM read_parquet(?, filename=true, union_by_name=true);
         """,
@@ -146,12 +146,12 @@ def compact_readings(
     con.execute(
         """
         CREATE TEMPORARY TABLE compacted_readings AS
-        SELECT *
+        SELECT * EXCLUDE (filename)
         FROM raw_stage
         WHERE site_id IS NOT NULL AND timestamp IS NOT NULL
         QUALIFY ROW_NUMBER() OVER (
             PARTITION BY site_id, timestamp
-            ORDER BY timestamp DESC
+            ORDER BY filename DESC
         ) = 1
         ORDER BY site_id, timestamp;
         """
@@ -230,7 +230,28 @@ def resolve_readings_asset() -> dict[str, dict]:
         return {}
 
     meta = gcs.get_file_meta(REL_PATH)
-    return {ASSET_KEY: related_asset(meta=meta)}
+    cols = None
+    row_count = None
+    try:
+        import pyarrow.parquet as pq
+
+        with gcs.open_reader(REL_PATH) as f:
+            pf = pq.ParquetFile(f)
+            row_count = pf.metadata.num_rows
+            cols = []
+            for field in pf.schema.to_arrow_schema():
+                entry = {
+                    "name": field.name,
+                    "type": stac.table_type(field.type),
+                }
+                desc = _COLUMN_DESCRIPTIONS.get(field.name)
+                if desc:
+                    entry["description"] = desc
+                cols.append(entry)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Failed to read Parquet metadata for %s: %s", REL_PATH, e)
+
+    return {ASSET_KEY: related_asset(meta=meta, cols=cols, row_count=row_count)}
 
 
 def main() -> None:
