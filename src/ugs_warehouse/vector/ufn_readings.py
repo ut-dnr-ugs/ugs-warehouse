@@ -130,10 +130,9 @@ def compact_readings(
 
         # Read and normalize: extract site_id, normalize timestamp, deduplicate on (site_id, timestamp)
         log.info("Compacting %d raw files with DuckDB...", len(files))
-        escaped_paths = [p.replace("'", "''") for p in files]
-        file_list_sql = "[" + ", ".join(f"'{p}'" for p in escaped_paths) + "]"
         probe = con.execute(
-            f"DESCRIBE SELECT * FROM read_parquet({file_list_sql}, filename=true, union_by_name=true) LIMIT 0"
+            "DESCRIBE SELECT * FROM read_parquet(?, filename=true, union_by_name=true) LIMIT 0",
+            [files],
         ).fetchall()
         has_rec = any(r[0] == "_record_no" for r in probe)
         rec_select = "TRY_CAST(_record_no AS BIGINT) AS record_no," if has_rec else ""
@@ -141,7 +140,7 @@ def compact_readings(
 
         con.execute(
             f"""
-            CREATE TEMPORARY VIEW raw_stage AS
+            CREATE TEMPORARY TABLE raw_stage AS
             SELECT
                 NULLIF(CASE
                     WHEN filename LIKE '%station=%' THEN regexp_extract(filename, 'station=([^/]+)', 1)
@@ -151,8 +150,9 @@ def compact_readings(
                 {rec_select}
                 filename,
                 * EXCLUDE {exclude_cols}
-            FROM read_parquet({file_list_sql}, filename=true, union_by_name=true);
-            """
+            FROM read_parquet(?, filename=true, union_by_name=true);
+            """,
+            [files],
         )
 
         con.execute(
@@ -276,9 +276,9 @@ def resolve_readings_asset() -> dict[str, dict]:
                 con.execute(f"SET max_memory='{max_mem}';")
                 _setup_duckdb_gcs(con)
                 parquet_url = f"gs://{config.BUCKET}/{REL_PATH}"
-                con.execute(f"CREATE TEMPORARY VIEW p_view AS SELECT * FROM read_parquet('{parquet_url}')")
-                row_count = con.execute("SELECT count(*) FROM p_view").fetchone()[0]
-                cols = _table_columns(con, "p_view")
+                con.execute("CREATE TEMPORARY TABLE p_table AS SELECT * FROM read_parquet(?)", [parquet_url])
+                row_count = con.execute("SELECT count(*) FROM p_table").fetchone()[0]
+                cols = _table_columns(con, "p_table")
             finally:
                 con.close()
         except Exception as e:  # noqa: BLE001
