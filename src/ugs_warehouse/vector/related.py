@@ -144,10 +144,13 @@ def _child_copy_sql(schema: str, table: str, sort_cols: list[str], local: str) -
 
     Viewers fetch a child by FK value; sorted, one parent's rows share one or two row groups, so
     min/max stats prune the rest. Unsorted, `gw_reading` spread one well over 46 of 175 groups."""
+    identifiers.require_identifier("related schema", schema)
+    identifiers.require_identifier("related table", table)
     cols = ['"' + identifiers.require_identifier("related FK column", c) + '"' for c in sort_cols]
     order = f" ORDER BY {', '.join(cols)}" if cols else ""
+    path = local.replace("'", "''")
     return (f'COPY (SELECT * FROM {source.PG_ALIAS}."{schema}"."{table}"{order}) '
-            f"TO '{local}' (FORMAT PARQUET, COMPRESSION ZSTD)")
+            f"TO '{path}' (FORMAT PARQUET, COMPRESSION ZSTD)")
 
 
 def _materialize_child(con, child_topic: str, schema: str, display: str | None,
@@ -157,10 +160,7 @@ def _materialize_child(con, child_topic: str, schema: str, display: str | None,
     table = f"{child_topic}_current"
     path = f"{config.ARCHIVE_PREFIX}/{parent_stem}/related/{child_topic}.parquet"
     try:
-        # Both come from raw.schema_registry and are interpolated below. `resolve`'s docstring
-        # claims domain_topic is validated upstream; nothing here enforces that.
-        identifiers.require_identifier("related schema", schema)
-        identifiers.require_identifier("related child_topic", child_topic)
+        # schema and child_topic come from raw.schema_registry; _child_copy_sql validates them.
         with tempfile.TemporaryDirectory() as tmp:
             local = os.path.join(tmp, f"{table}.parquet")
             con.execute(_child_copy_sql(schema, table, _cols(rel, "source"), local))

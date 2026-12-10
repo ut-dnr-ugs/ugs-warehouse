@@ -363,4 +363,9 @@ def test_child_copy_rejects_unsafe_fk_columns():
     import pytest
     with pytest.raises(ValueError):
         related._child_copy_sql("gw", "t_current", ['x"; DROP TABLE y; --'], "/tmp/x.parquet")
+    with pytest.raises(ValueError):
+        related._child_copy_sql('gw"; DROP TABLE y; --', "t_current", [], "/tmp/x.parquet")
+    with pytest.raises(ValueError):
+        related._child_copy_sql("gw", 't_current"; DROP TABLE y; --', [], "/tmp/x.parquet")
+    assert "TO '/tmp/o''x.parquet'" in related._child_copy_sql("gw", "t_current", [], "/tmp/o'x.parquet")
     assert "ORDER BY" not in related._child_copy_sql("gw", "t_current", [], "/tmp/x.parquet")
