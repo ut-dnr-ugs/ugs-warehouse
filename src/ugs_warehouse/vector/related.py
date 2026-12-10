@@ -139,6 +139,20 @@ def _table_columns(business_schema: dict) -> list[dict]:
     return cols
 
 
+def _child_copy_sql(schema: str, table: str, sort_cols: list[str], local: str) -> str:
+    """COPY of a related `_current` table, ordered by its FK columns.
+
+    Viewers fetch a child by FK value; sorted, one parent's rows share one or two row groups, so
+    min/max stats prune the rest. Unsorted, `gw_reading` spread one well over 46 of 175 groups."""
+    identifiers.require_identifier("related schema", schema)
+    identifiers.require_identifier("related table", table)
+    cols = ['"' + identifiers.require_identifier("related FK column", c) + '"' for c in sort_cols]
+    order = f" ORDER BY {', '.join(cols)}" if cols else ""
+    path = local.replace("'", "''")
+    return (f'COPY (SELECT * FROM {source.PG_ALIAS}."{schema}"."{table}"{order}) '
+            f"TO '{path}' (FORMAT PARQUET, COMPRESSION ZSTD)")
+
+
 def _materialize_child(con, child_topic: str, schema: str, display: str | None,
                        rel: dict, business_schema: dict, parent_stem: str) -> dict | None:
     """Archive an aspatial related `_current` table (incoming child or outgoing lookup target) to CDN
@@ -146,16 +160,10 @@ def _materialize_child(con, child_topic: str, schema: str, display: str | None,
     table = f"{child_topic}_current"
     path = f"{config.ARCHIVE_PREFIX}/{parent_stem}/related/{child_topic}.parquet"
     try:
-        # Both come from raw.schema_registry and are interpolated below. `resolve`'s docstring
-        # claims domain_topic is validated upstream; nothing here enforces that.
-        identifiers.require_identifier("related schema", schema)
-        identifiers.require_identifier("related child_topic", child_topic)
+        # schema and child_topic come from raw.schema_registry; _child_copy_sql validates them.
         with tempfile.TemporaryDirectory() as tmp:
             local = os.path.join(tmp, f"{table}.parquet")
-            con.execute(
-                f'COPY (SELECT * FROM {source.PG_ALIAS}."{schema}"."{table}") '
-                f"TO '{local}' (FORMAT PARQUET, COMPRESSION ZSTD)"
-            )
+            con.execute(_child_copy_sql(schema, table, _cols(rel, "source"), local))
             meta = gcs.upload(local, path, content_type=PARQUET_MIME, cache_control=gcs.CACHE_MUTABLE)
     except Exception as e:  # noqa: BLE001 — related data is best-effort; never sink the parent
         print(f"[{parent_stem}] related '{child_topic}' ({schema}.{table}) SKIP: {e}")

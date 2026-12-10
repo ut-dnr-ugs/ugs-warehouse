@@ -338,3 +338,34 @@ def test_sink_stac_ducklake_review_only(monkeypatch):
     dl = captured["assets"]["ducklake"]
     assert dl["type"] == "application/x-ducklake-table"
     assert dl["href"].startswith("gs://") and dl["href"].endswith("energy_mineral/enmin_ucrc_wells")
+
+
+def test_child_copy_orders_by_fk_so_row_groups_prune(tmp_path):
+    # A child scattered across parents gets sorted by its FK, so each parent's rows share a row
+    # group and min/max stats prune the rest (unsorted, gw_reading put one well in 46 of 175).
+    import duckdb
+    con = duckdb.connect()
+    con.execute("ATTACH ':memory:' AS pg")
+    con.execute('CREATE SCHEMA pg.gw')
+    con.execute('CREATE TABLE pg.gw.gw_reading_current AS '
+                "SELECT 'w' || (i % 50) AS monitoring_locationid, i AS n FROM range(500000) t(i)")
+    out = str(tmp_path / "child.parquet")
+    con.execute(related._child_copy_sql("gw", "gw_reading_current", ["monitoring_locationid"], out))
+    groups = con.execute(
+        "SELECT stats_min, stats_max FROM parquet_metadata(?) "
+        "WHERE path_in_schema = 'monitoring_locationid' ORDER BY row_group_id", [out]).fetchall()
+    assert len(groups) > 1
+    hits = [g for g in groups if g[0] <= "w7" <= g[1]]
+    assert len(hits) <= 2
+
+
+def test_child_copy_rejects_unsafe_fk_columns():
+    import pytest
+    with pytest.raises(ValueError):
+        related._child_copy_sql("gw", "t_current", ['x"; DROP TABLE y; --'], "/tmp/x.parquet")
+    with pytest.raises(ValueError):
+        related._child_copy_sql('gw"; DROP TABLE y; --', "t_current", [], "/tmp/x.parquet")
+    with pytest.raises(ValueError):
+        related._child_copy_sql("gw", 't_current"; DROP TABLE y; --', [], "/tmp/x.parquet")
+    assert "TO '/tmp/o''x.parquet'" in related._child_copy_sql("gw", "t_current", [], "/tmp/o'x.parquet")
+    assert "ORDER BY" not in related._child_copy_sql("gw", "t_current", [], "/tmp/x.parquet")
