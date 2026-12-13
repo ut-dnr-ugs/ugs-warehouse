@@ -17,7 +17,6 @@ import os
 import re
 
 from fastapi import APIRouter, HTTPException, Request
-from google.oauth2 import id_token
 from pydantic import BaseModel, Field
 
 from ugs_warehouse import iap
@@ -170,77 +169,12 @@ async def init_schema() -> None:
     await _get_pool()
 
 
-# Firebase project that issues the hazards-review app's ID tokens (same GCP project as this service).
-FIREBASE_PROJECT_ID = os.environ.get("FIREBASE_PROJECT_ID", "ut-dnr-ugs-maps-prod")
-_FIREBASE_ISSUER = f"https://securetoken.google.com/{FIREBASE_PROJECT_ID}"
-
-
-def _bearer_token(request: Request) -> str | None:
-    """The token from an `Authorization: Bearer <token>` header, or None."""
-    auth = request.headers.get("authorization", "")
-    return auth[7:].strip() if auth[:7].lower() == "bearer " else None
-
-
-def _verify_firebase_email(token: str) -> str | None:
-    """Verify a Firebase ID token (from the ugs-map-viewer /hazards-review app) and return the reviewer's
-    email. Firebase re-issues its own signed JWT after the Entra OIDC exchange, so one verifier covers
-    whichever upstream IdP the user came through. Returns None on any failure (never raises) — so a bad
-    token just falls through to a 401, not a 500. google-auth checks the signature, expiry and
-    audience. This checks the issuer and subject."""
-    try:
-        claims = id_token.verify_firebase_token(token, iap.cached_request, audience=FIREBASE_PROJECT_ID)
-        if claims.get("iss") != _FIREBASE_ISSUER or not claims.get("sub"):
-            log.warning("firebase token has unexpected iss %r or no sub", claims.get("iss"))
-            return None
-        # Prefer `email`; fall back to the Entra UPN claims if the email scope wasn't surfaced.
-        email = claims.get("email") or claims.get("upn") or claims.get("preferred_username")
-        return email if email else None
-    except Exception:  # noqa: BLE001 — invalid/expired token, or the keys unreachable
-        log.warning("firebase token verification failed", exc_info=True)
-        return None
-
-
 def _author(request: Request) -> str:
-    """The authenticated reviewer's email, from either trusted source (IAP first):
-    1. IAP's signed JWT, verified for this service (iap.verified_email): the internal review viewer.
-    2. `Authorization: Bearer <firebase idToken>` — the hazards-review app in ugs-map-viewer (Firebase
-       Auth / Entra OIDC). Emails match across both IdPs (confirmed), so the same person's rows line up.
-    401 if neither is present/valid."""
-    if email := iap.verified_email(request.headers) or _bearer_email(request):
+    """The reviewer's email from IAP's signed JWT (iap.verified_email), never from the client. 401 without
+    one. IAP already limits this service to the review group, so every verified identity may also write."""
+    if email := iap.verified_email(request.headers):
         return email
-    raise HTTPException(status_code=401, detail="no IAP identity or valid bearer token")
-
-
-def _bearer_email(request: Request) -> str | None:
-    token = _bearer_token(request)
-    return _verify_firebase_email(token) if token else None
-
-
-# WRITE authorization. READS (list comments/notifications, view catalog) are open to any authenticated
-# user — everyone who can reach the hazards-review route may SEE review comments + data. WRITES
-# (create/edit/delete a comment, set item status) are limited to authorized principals:
-#   • an IAP-gated request is already restricted to the review group (the internal viewer) → trusted.
-#   • a bearer request (public hazards-review app) must be in the editor allow-list below.
-# Fail-CLOSED: if neither env is set, only IAP writers are allowed (bearer writes 403) — keep the list
-# in sync with the review IAP/IAM principals. Cloud Identity group lookup is org-blocked, hence an
-# explicit allow-list rather than a live membership check.
-_EDITOR_EMAILS = {e.strip().lower() for e in os.environ.get("REVIEW_EDITOR_EMAILS", "").split(",") if e.strip()}
-_EDITOR_DOMAINS = {d.strip().lower() for d in os.environ.get("REVIEW_EDITOR_DOMAINS", "").split(",") if d.strip()}
-
-
-def _require_editor(request: Request) -> str:
-    """The author email, but only if authorized to WRITE (see policy above). 401 if unauthenticated,
-    403 if authenticated-but-not-an-editor."""
-    if email := iap.verified_email(request.headers):  # IAP-gated, so already the review group
-        return email
-    email = _bearer_email(request)
-    if not email:
-        raise HTTPException(status_code=401, detail="no IAP identity or valid bearer token")
-    lower = email.lower()
-    domain = lower.rsplit("@", 1)[-1] if "@" in lower else ""
-    if lower in _EDITOR_EMAILS or any(domain == d or domain.endswith("." + d) for d in _EDITOR_DOMAINS):
-        return email
-    raise HTTPException(status_code=403, detail="not authorized to edit review comments")
+    raise HTTPException(status_code=401, detail="no IAP identity")
 
 
 # Bounds keep a (trusted, IAP-gated) reviewer from storing a multi-MB body or a pathological array.
@@ -354,7 +288,7 @@ async def _reject_if_frozen(pool, item_ids, generation: str) -> None:
 async def create_comment(c: NewComment, request: Request) -> dict:
     if not c.body.strip():
         raise HTTPException(status_code=400, detail="body required")
-    author = _require_editor(request)  # write → authorized principals only
+    author = _author(request)
     pool = await _get_pool()
     await _touch_reviewer(pool, author)  # keep the @-mention roster current
 
@@ -444,7 +378,7 @@ async def list_comments(
 
 @router.patch("/{cid}")
 async def patch_comment(cid: int, patch: PatchComment, request: Request) -> dict:
-    author = _require_editor(request)  # write → authorized principals only
+    author = _author(request)
     pool = await _get_pool()
     cur = await pool.fetchrow("SELECT author, item_ids, generation FROM review.comments WHERE id = $1", cid)
     if not cur:
@@ -473,7 +407,7 @@ async def patch_comment(cid: int, patch: PatchComment, request: Request) -> dict
 
 @router.delete("/{cid}")
 async def delete_comment(cid: int, request: Request) -> dict:
-    author = _require_editor(request)  # write → authorized principals only
+    author = _author(request)
     pool = await _get_pool()
     cur = await pool.fetchrow("SELECT author, item_ids, generation FROM review.comments WHERE id = $1", cid)
     if not cur:
@@ -522,7 +456,7 @@ async def set_item_status(item_id: str, s: SetStatus, request: Request) -> dict:
         raise HTTPException(status_code=400, detail=f"status must be one of {ITEM_STATUSES}")
     if s.generation not in GENERATIONS:
         raise HTTPException(status_code=400, detail=f"generation must be one of {GENERATIONS}")
-    author = _require_editor(request)  # write → authorized principals only
+    author = _author(request)
     pool = await _get_pool()
     row = await pool.fetchrow(
         "INSERT INTO review.item_status (item_id, generation, status, updated_by, updated_at) "

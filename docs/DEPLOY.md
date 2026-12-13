@@ -270,14 +270,13 @@ rotting because the script fails when the table is wrong. See `scripts/check_gra
 | principal | role | resource_type | resource | breaks_without |
 |---|---|---|---|---|
 | 534590904912-compute@developer.gserviceaccount.com | roles/run.admin | run_service | ut-dnr-ugs-maps-prod/us-central1/ugs-warehouse-review-serving | build SA 403s deploying the review viewer/API image (`infra/iam.tf` build_deploy_serving) |
-| 534590904912-compute@developer.gserviceaccount.com | roles/run.admin | run_service | ut-dnr-ugs-maps-prod/us-central1/ugs-warehouse-review-api | build SA 403s on `run services update ugs-warehouse-review-api` (`infra/iam.tf` build_deploy_review_api) |
 | 534590904912-compute@developer.gserviceaccount.com | roles/run.admin | run_service | ut-dnr-ugs-maps-prod/us-central1/ugs-warehouse-previews | main build SA can't redeploy previews on push to main — it silently pins `:latest` at apply time and never tracks the tag again (`infra/iam.tf` build_deploy_previews, #159) |
 | warehouse-deploy@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | roles/iam.serviceAccountUser | service_account | ugs-warehouse-review-srv@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | deploy SA can't actAs the serving SA — `iam.serviceaccounts.actAs denied` mid-apply (`infra/iam.tf` deploy_can_actas_serving) |
 | warehouse-deploy@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | roles/iam.serviceAccountUser | service_account | ugs-warehouse-previews@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | same actAs gap on the FIRST apply of `previews.tf` (`infra/iam.tf` deploy_can_actas_previews, #159) |
 | ugs-warehouse-review-srv@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | roles/secretmanager.secretAccessor | secret | ut-dnr-ugs-maps-prod/review-writer-db-password | review serving/API can't read the DB password — Cloud SQL connection 5xxs |
 | ugs-warehouse-review-srv@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | roles/cloudsql.client | project | ut-dnr-ugs-mappingdb-prod | **NOT Terraform-managed** — third project (dataELT's), our deploy identity has no IAM-admin there. App deploys fine but the comments API can't reach the DB (graceful 5xx) until the DB owner runs the grant by hand (`infra/iam.tf` line ~20) |
 | warehouse-deploy@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | roles/firebasehosting.admin | project | ut-dnr-ugs-maps-prod | **NOT Terraform-managed** — granted out-of-band for #220 (2026-09-03). Missing this and both Firebase deploy workflows fail closed with no image published |
-| warehouse-deploy@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | projects/ut-dnr-ugs-maps-prod/roles/warehouseIapDeploy | project | ut-dnr-ugs-maps-prod | **NOT Terraform-managed** — the app stack applies AS this SA, which cannot manage its own privileged role. Without it the deploy cannot set IAP IAM/settings on review-api. Permission list lives in `infra/roles/warehouseIapDeploy.yaml` |
+| warehouse-deploy@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | projects/ut-dnr-ugs-maps-prod/roles/warehouseIapDeploy | project | ut-dnr-ugs-maps-prod | **NOT Terraform-managed** — the app stack applies AS this SA, which cannot manage its own privileged role. Without it the deploy cannot set IAP IAM/settings on review-serving. Permission list lives in `infra/roles/warehouseIapDeploy.yaml` |
 | warehouse-deploy@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | roles/cloudbuild.builds.editor | project | ut-dnr-ugs-backend-tools | **NOT Terraform-managed** — needed to manage Cloud Build triggers, which live in the build project, not `project_id`. |
 | warehouse-run@ut-dnr-ugs-backend-tools.iam.gserviceaccount.com | projects/ut-dnr-ugs-maps-prod/roles/warehouseCdnInvalidate | project | ut-dnr-ugs-maps-prod | **NOT Terraform-managed** — the URL map is outside tofu. Without it the ingest, restyle and retire jobs cannot invalidate a changed layer's FeatureServer paths; the layers stay pending and the run fails. Permission list lives in `infra/roles/warehouseCdnInvalidate.yaml` |
 | 534590904912-compute@developer.gserviceaccount.com | projects/ut-dnr-ugs-maps-prod/roles/warehouseCdnInvalidate | project | ut-dnr-ugs-maps-prod | **NOT Terraform-managed**, as above. Without it `deploy-geoservices` or `deploy-imageserver` fails after the rollout when a new release must clear the CDN cache |
@@ -425,13 +424,9 @@ separate deploy such as review.
 
 | Var | Default | Purpose |
 |---|---|---|
-| `REVIEW_API_ONLY` | unset | Serve only `/api/*`, not the review bucket (the public twin service) |
 | `REVIEW_STATIC_ONLY` | unset | Serve only the bucket, not the API (preview hosts) |
 | `REVIEW_VIEWER_PREFIX`, `REVIEW_APP_PREFIX` | `review/viewer`, `review/app` | SPA bundles in the review bucket |
-| `REVIEW_CORS_ORIGINS`, `REVIEW_CORS_ORIGIN_REGEX` | none | Allowed browser origins for the API |
 | `REVIEW_DB_DSN` | none | Comments DB URI; else the Cloud SQL socket vars above |
-| `REVIEW_EDITOR_EMAILS`, `REVIEW_EDITOR_DOMAINS` | none | Bearer-token writers allowed to comment; empty means IAP users only |
-| `FIREBASE_PROJECT_ID` | `ut-dnr-ugs-maps-prod` | Project that issues the review app's ID tokens |
 | `IAP_AUDIENCE` | derived from `K_SERVICE` | Expected IAP JWT audience |
 | `REVIEW_SIGNED_URL_TTL_MIN` | `60` | Signed asset URL lifetime |
 | `REVIEW_CATALOG_MAX_DOCS` | `1000` | Cap on the catalog crawl |
