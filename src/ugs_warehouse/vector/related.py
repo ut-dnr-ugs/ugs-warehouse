@@ -39,11 +39,13 @@ import re
 import tempfile
 
 from ..core import config, gcs, identifiers, stac
-from . import sink_stac, source
+from . import sink_archive, sink_stac, source
 from .topics import Topic
 
 PARQUET_MIME = config.PARQUET_MIME
 _GEOM_RE = re.compile(r"geometr|geography", re.IGNORECASE)
+_TIME_RE = re.compile(r"^(date|timestamp)", re.IGNORECASE)
+_SAMPLE_ROWS = 20_000
 
 
 def _q(s: str) -> str:
@@ -139,6 +141,42 @@ def _table_columns(business_schema: dict) -> list[dict]:
     return cols
 
 
+def _ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _sort_columns(rel: dict, business_schema: dict) -> list[str]:
+    """The child's FK columns, then its first date/timestamp column. Sorted this way one parent's
+    rows sit in one or two row groups, so a reader filtering on the FK prunes the rest."""
+    fk = _cols(rel, "source")
+    when = next((n for n, spec in (business_schema or {}).items()
+                 if n not in fk and _TIME_RE.match(str(spec.get("type", "") if isinstance(spec, dict) else spec))),
+                None)
+    return fk + ([when] if when else [])
+
+
+def _child_select(schema: str, table: str, order: list[str], limit: int | None = None) -> str:
+    """Native Postgres SELECT of a child table: Postgres sorts (on its FK index), not DuckDB, whose
+    sort would spill a multi-GB table under source's 128 MB max_memory."""
+    sql = f"SELECT * FROM {_ident(schema)}.{_ident(table)}"
+    if order:
+        sql += " ORDER BY " + ", ".join(_ident(c) for c in order)
+    return sql + (f" LIMIT {limit}" if limit else "")
+
+
+def _rows_per_group(con, schema: str, table: str) -> int:
+    """Rows per group near sink_archive's byte target, from the average JSON width of a sample.
+    JSON runs several times the zstd size, so groups land near 1-2 MB on disk."""
+    sample = _child_select(schema, table, [], _SAMPLE_ROWS)
+    row = con.execute("SELECT avg(len(to_json(u))) FROM postgres_query(?, ?) u",
+                      [source.PG_ALIAS, sample]).fetchone()
+    per_row = float(row[0] or 0) if row else 0.0
+    if per_row <= 0:
+        return sink_archive.ROW_GROUP_MAX
+    return max(sink_archive.ROW_GROUP_MIN,
+               min(sink_archive.ROW_GROUP_MAX, int(sink_archive.TARGET_ROW_GROUP_BYTES / per_row)))
+
+
 def _materialize_child(con, child_topic: str, schema: str, display: str | None,
                        rel: dict, business_schema: dict, parent_stem: str) -> dict | None:
     """Archive an aspatial related `_current` table (incoming child or outgoing lookup target) to CDN
@@ -152,9 +190,12 @@ def _materialize_child(con, child_topic: str, schema: str, display: str | None,
         identifiers.require_identifier("related child_topic", child_topic)
         with tempfile.TemporaryDirectory() as tmp:
             local = os.path.join(tmp, f"{table}.parquet")
+            rows = _rows_per_group(con, schema, table)
+            select = _child_select(schema, table, _sort_columns(rel, business_schema))
+            # postgres_query is one ordered stream and COPY keeps insertion order, so the sort holds.
             con.execute(
-                f'COPY (SELECT * FROM {source.PG_ALIAS}."{schema}"."{table}") '
-                f"TO '{local}' (FORMAT PARQUET, COMPRESSION ZSTD)"
+                f"COPY (SELECT * FROM postgres_query({_q(source.PG_ALIAS)}, {_q(select)})) "
+                f"TO '{local}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE {rows})"
             )
             meta = gcs.upload(local, path, content_type=PARQUET_MIME, cache_control=gcs.CACHE_MUTABLE)
     except Exception as e:  # noqa: BLE001 — related data is best-effort; never sink the parent
