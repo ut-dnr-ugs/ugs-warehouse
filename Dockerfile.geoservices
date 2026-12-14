@@ -1,0 +1,14 @@
+# ArcGIS FeatureServer over the serving-topics GeoParquet, built from a pinned release of
+# github.com/UGS-GIO/cloud-native-geoservices. No build context: `docker build - < Dockerfile.geoservices`
+FROM golang:1.26 AS build
+ARG FEATURESERVER_VERSION=v0.7.2
+RUN CGO_ENABLED=0 GOBIN=/out go install -trimpath -ldflags="-s -w" \
+    github.com/UGS-GIO/cloud-native-geoservices/cmd/featureserver@${FEATURESERVER_VERSION}
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/featureserver /geoservices
+# CDN_TTL: the CDN keeps a response a week; ingest, restyle and releases invalidate what changed.
+ENV PORT=8080 CDN_TTL=604800 \
+    STAC_COLLECTION_URL=https://maps-assets.geology.utah.gov/warehouse/stac/ugs-serving-topics/items.json
+EXPOSE 8080
+ENTRYPOINT ["/geoservices"]

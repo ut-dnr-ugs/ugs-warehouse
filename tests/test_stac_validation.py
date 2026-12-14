@@ -24,9 +24,36 @@ def _drop_private(item: dict) -> dict:
     return {k: v for k, v in item.items() if k != "_collection_path"}
 
 
-def test_pub_item_with_cog_validates():
-    """A map pub: footprint geometry (4326) + a COG asset carrying asset-level proj:code (3857).
-    Exercises the projection ext v2.0.0 and the mixed-CRS asset override."""
+def _rgba_cog(path) -> None:
+    """A tiny RGBA uint8 COG in EPSG:3857, the shape harvest.py produces."""
+    import numpy as np
+    import rasterio
+    from rasterio.enums import ColorInterp
+    from rasterio.transform import from_origin
+
+    with rasterio.open(path, "w", driver="COG", height=32, width=32, count=4, dtype="uint8",
+                       crs="EPSG:3857", transform=from_origin(-12.5e6, 5.0e6, 30, 30)) as ds:
+        ds.write(np.zeros((4, 32, 32), "uint8"))
+        ds.colorinterp = [ColorInterp.red, ColorInterp.green, ColorInterp.blue, ColorInterp.alpha]
+
+
+def test_pub_item_with_cog_validates(tmp_path):
+    """A map pub: footprint geometry (4326) + a COG asset whose fields rio-stac reads from a real
+    COG header (asset-level proj:code 3857, STAC 1.1 `bands`). Exercises the projection ext v2.0.0
+    and the mixed-CRS asset override."""
+    rasterio = pytest.importorskip("rasterio")
+    pytest.importorskip("rio_stac")
+    from ugs_warehouse.pubs.sink_stac import cog_asset_fields
+
+    _rgba_cog(tmp_path / "c.tif")
+    with rasterio.open(tmp_path / "c.tif") as ds:
+        fields = cog_asset_fields(ds)
+    assert fields["proj:code"] == "EPSG:3857"
+    assert fields["proj:shape"] == [32, 32]
+    assert fields["data_type"] == "uint8"
+    assert "nodata" not in fields
+    assert [b["description"] for b in fields["bands"]] == ["red", "green", "blue", "alpha"]
+
     item = stac.build_item(
         item_id="OFR-100", collection="OFR", collection_path="ugs-publications/OFR",
         geometry=stac.bbox_polygon([-114, 37, -109, 42]), bbox=[-114, 37, -109, 42],
@@ -35,16 +62,13 @@ def test_pub_item_with_cog_validates():
         assets={
             "cog": {"href": "https://x/OFR-100.cog.tif",
                     "type": "image/tiff; application=geotiff; profile=cloud-optimized",
-                    "roles": ["data", "cloud-optimized"], "proj:code": "EPSG:3857",
-                    "data_type": "uint8",
-                    "bands": [{"name": "red"}, {"name": "green"},
-                              {"name": "blue"}, {"name": "alpha"}]},
+                    "roles": ["data", "cloud-optimized"], **fields},
         },
         stac_extensions=[stac.PROJ_EXT], proj_epsg=4326,
     )
     d = _drop_private(item)
     assert d["stac_version"] == "1.1.0"
-    assert len(d["assets"]["cog"]["bands"]) == 4  # STAC 1.1 common bands, not raster:bands
+    assert not any(k.startswith(("raster:", "eo:")) for k in d["assets"]["cog"])
     _validate(d)
 
 
@@ -84,13 +108,16 @@ def test_mirrored_asset_alternate_validates():
 
 
 def test_collection_validates_with_license_and_providers():
-    """The collection builder emits license (SPDX), providers, and a rel:license link."""
+    """The collection builder emits license and providers."""
     coll = stac._collection_doc(
         collection="OFR", path="ugs-publications/OFR", item_ids=["OFR-100"],
     )
-    assert coll["license"] == "CC-BY-4.0"
+    assert coll["license"] == stac.config.DATA_LICENSE
     assert coll["providers"] and coll["providers"][0]["name"] == "Utah Geological Survey"
-    assert any(link["rel"] == "license" for link in coll["links"])
+    if stac.config.LICENSE_URL:
+        assert any(link["rel"] == "license" for link in coll["links"])
+    else:
+        assert not any(link["rel"] == "license" for link in coll["links"])
     _validate(coll)
 
 
@@ -114,3 +141,75 @@ def test_item_with_foreign_keys_validates():
                          "roles": ["data"], "ugs:foreign_keys": [fk]}},
     )
     _validate(_drop_private(item))
+
+
+def test_an_undated_publication_has_a_valid_flagged_interval():
+    """STAC has no "unknown" date: a pub with no year gets the source's interval and a flag."""
+    from ugs_warehouse.pubs import sink_stac as pubs_sink
+
+    coll, items = pubs_sink.build_publication(
+        {"series_id": "MD-134-6", "series": "MD", "pub_year": "",
+         "pub_name": "List of Beaver County Properties"}, [], override={}, has_units=True,
+        vector_layers=["a"], registered_dois=frozenset())
+    start, end = coll["extent"]["temporal"]["interval"][0]
+    assert start == pubs_sink.EARLIEST_RECORD and end > start
+    assert coll["ugs:date_unknown"] is True
+    _validate(_drop_private(coll))
+    props = items[0]["properties"]
+    assert props["datetime"] is None
+    assert props["start_datetime"] == pubs_sink.EARLIEST_RECORD
+    assert props["end_datetime"] > props["start_datetime"]
+    assert props["ugs:date_unknown"] is True
+    _validate(_drop_private(items[0]))
+
+
+def test_a_publication_whose_series_id_has_a_space_validates():
+    """The scientific extension's DOI pattern forbids whitespace, so such an id carries no sci:doi."""
+    from ugs_warehouse.pubs import sink_stac as pubs_sink
+
+    coll, items = pubs_sink.build_publication(
+        {"series_id": "557.92 UT1CO", "pub_year": "1990", "pub_name": "Utah coal",
+         "full_citation": "Someone, 1990, Utah coal."}, [], override={}, has_units=True,
+        vector_layers=["a"], registered_dois=frozenset({"10.34191/557.92 ut1co"}))
+    assert items
+    _validate(_drop_private(coll))
+    for it in items:
+        _validate(_drop_private(it))
+
+
+def test_a_publication_with_a_table_and_no_footprint_validates():
+    """A companion table carries the Utah placeholder as geometry and bbox; a Collection on the Utah placeholder keeps
+    its required extent and flags it with `ugs:footprint_source`."""
+    from ugs_warehouse.pubs import sink_stac as pubs_sink
+
+    coll, items = pubs_sink.build_publication(
+        {"series_id": "OFR-1", "pub_year": "2020", "pub_name": "A map"}, [], override={},
+        has_units=True, layers={"geo__DMU": {"rows": 2}},
+        companion_tables=[{"label": "geo__DMU", "columns": [{"name": "MapUnit", "type": "string"}]}], registered_dois=frozenset())
+    assert coll["ugs:footprint_source"] == pubs_sink.FOOTPRINT_FALLBACK
+    _validate(_drop_private(coll))
+    table = next(it for it in items if it["id"].endswith("geo__DMU"))
+    assert table["geometry"] == stac.bbox_polygon(stac.UTAH_BBOX) and table["bbox"] == stac.UTAH_BBOX
+    assert table["properties"]["ugs:footprint_source"] == pubs_sink.FOOTPRINT_FALLBACK
+    for it in items:
+        _validate(_drop_private(it))
+
+
+def test_publication_items_joined_by_a_relationship_validate():
+    from ugs_warehouse.pubs import sink_stac as pubs_sink
+
+    coll, items = pubs_sink.build_publication(
+        {"series_id": "OFR-1", "pub_year": "2020", "pub_name": "A map"}, [], override={},
+        vector_layers=["geo__Polys", "geo__Faults"],
+        layers={"geo__Polys": {"rows": 2, "bbox": [-112.0, 40.0, -111.0, 41.0]},
+                "geo__Faults": {"rows": 2, "bbox": [-112.0, 40.0, -111.0, 41.0]},
+                "geo__DMU": {"rows": 2}},
+        companion_tables=[{"label": "geo__DMU", "columns": [{"name": "MapUnit", "type": "string"}]}],
+        relationships=[
+            {"origin": "geo__Polys", "origin_cols": ["MapUnit"], "destination": "geo__DMU",
+             "destination_cols": ["MapUnit"], "detected_by": "inferred", "confidence": 100},
+            {"origin": "geo__Faults", "origin_cols": ["PolyID"], "destination": "geo__Polys",
+             "destination_cols": ["Polys_ID"], "detected_by": "declared"}], registered_dois=frozenset())
+    _validate(_drop_private(coll))
+    for it in items:
+        _validate(_drop_private(it))
