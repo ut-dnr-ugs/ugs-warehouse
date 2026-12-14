@@ -1380,8 +1380,13 @@ def _refresh_catalog(*, strict: bool = False) -> list[str]:
     everything: list[dict] = []          # every item's index entry, for the root items.json
     dropped: list[str] = []              # items that failed to load, reported as problems
     served: list[dict] = []              # the items the OGC API Features service serves
+    # A segment with nested collections is a sub-catalog, so items sitting directly under it
+    # (pre-split flat-layout leftovers) get no flat collection of their own; step 2 names them.
+    nested_tops = {path.split("/")[0] for path in groups if "/" in path}
     with ThreadPoolExecutor(max_workers=64) as executor:
         for path, item_ids in groups.items():
+            if path in nested_tops:
+                continue
             items = [it for it in executor.map(lambda iid, p=path: _fetch_item(p, iid, dropped),
                                                sorted(item_ids)) if it is not None]
             if has_feature_service(path):
@@ -1522,8 +1527,16 @@ def _write_hierarchy(groups: dict[str, list[str]], leaf: dict[str, dict],
         tops.setdefault(group, [])
     root_children = []
     for top, paths in tops.items():
-        if top not in groups:  # sub-catalog (nested, no direct items)
-            kids = [leaf[p] for p in sorted(paths)] + pub_series.get(top, [])
+        nested_paths = [p for p in paths if "/" in p]
+        if nested_paths or top not in groups:  # sub-catalog: any nested collection makes the segment one
+            # Linking a flat collection here would hide every nested child, so direct items
+            # under a nested segment stay out of the hierarchy and are named for cleanup.
+            if nested_paths and top in groups:
+                print(f"[catalog] {top}: {len(groups[top])} item(s) sit directly under a nested "
+                      f"catalog and are left out of it; remove them with "
+                      f"`python -m scripts.prune_flat_topic_items --apply`: "
+                      f"{', '.join(sorted(groups[top]))}", file=sys.stderr)
+            kids = [leaf[p] for p in sorted(nested_paths)] + pub_series.get(top, [])
             root_children.append(_write_subcatalog(top, kids, rollup.get(top)))
         else:                  # flat collection
             root_children.append({"href": f"./{top}/collection.json",
