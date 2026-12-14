@@ -181,7 +181,7 @@ export function DiscoveryView({
   const [scopePick, setScope] = useState<"all" | "items" | "articles" | "pubtext">("all");
   const pubIds = useMemo(() => allowedPubIds(withData, st), [itemsKey, filterK]); // eslint-disable-line react-hooks/exhaustive-deps
   const pubFts = useQuery({
-    queryKey: qk.pubFts(ftsQ, pubIds),
+    queryKey: qk.pubFts(ftsQ, pubIds ? `${itemsKey}|${filterK}` : null),
     enabled: pubText && ftsQ.length >= MIN_Q,
     staleTime: Infinity, retry: false,
     queryFn: () => searchPubs(ftsQ, pubIds),

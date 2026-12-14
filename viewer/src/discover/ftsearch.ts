@@ -52,15 +52,24 @@ export async function searchPubs(q: string, ids?: string[] | null): Promise<PubH
     where.push(`${scoreExpr} IS NOT NULL`);
   }
   where.push(...extra);
-  // duckdb-wasm cannot bind a list, so the ids go in as one string that DuckDB splits.
-  if (ids) where.push("list_contains(string_split(?, chr(31)), upper(d.id))");
+  // duckdb-wasm cannot bind a list, so the ids go in as one string that DuckDB splits. IN over a
+  // subquery plans as a hash semi-join.
+  if (ids) where.push("upper(d.id) IN (SELECT unnest(string_split(?, chr(31))))");
   const sql = `SELECT d.id, d.title, d.series, d.pdf, ${scoreExpr} AS score FROM docs d`
     + (where.length ? ` WHERE ${where.join(" AND ")}` : "")
     + ` ORDER BY score DESC LIMIT 50`;
-  const stmt = await c.prepare(sql);
-  const res = await (ids ? stmt.query(ids.join("\x1f")) : stmt.query()).finally(() => stmt.close());
+  const res = ids ? await queryIds(c, sql, ids) : await c.query(sql);
   return res.toArray().map((r: Record<string, unknown>) => ({
     id: String(r.id), title: String(r.title ?? r.id), series: String(r.series ?? ""),
     pdf: r.pdf ? String(r.pdf) : undefined, score: Number(r.score),
   }));
+}
+
+async function queryIds(c: Conn, sql: string, ids: string[]) {
+  const stmt = await c.prepare(sql);
+  try {
+    return await stmt.query(ids.join("\x1f"));
+  } finally {
+    await stmt.close().catch(() => {});
+  }
 }

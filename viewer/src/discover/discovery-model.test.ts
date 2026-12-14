@@ -372,6 +372,7 @@ describe("year range", () => {
   it("gives the full-text search the ids of the pubs that pass the filters", () => {
     expect(allowedPubIds(pubs, DEFAULT_DISCOVERY)).toBeNull();
     expect(allowedPubIds(pubs, { ...DEFAULT_DISCOVERY, years: [1990, 2010] })).toEqual(["M-2", "M-3"]);
+    expect(allowedPubIds(pubs, { ...DEFAULT_DISCOVERY, collections: ["ugs-serving-topics/hazards"] })).toEqual([]);
   });
 
   it("bins years for the histogram", () => {

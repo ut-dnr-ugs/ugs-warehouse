@@ -452,7 +452,9 @@ export function filterResults(items: ItemRef[], s: DiscoveryState, skip?: Filter
  *  case, for the search to match before it ranks. Null when no filter is on. */
 export function allowedPubIds(items: ItemRef[], s: DiscoveryState): string[] | null {
   if (!activeGroups(s).length) return null;
-  return filterResults(items, s).map((it) => itemIdOf(it).toUpperCase());
+  return filterResults(items, s)
+    .filter((it) => datetimeIsPublished(propsOf(it)))
+    .map((it) => itemIdOf(it).toUpperCase());
 }
 
 /** For each active filter, how many more of `matched` would show without it, and the patch that
