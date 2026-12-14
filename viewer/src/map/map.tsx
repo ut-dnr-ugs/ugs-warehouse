@@ -32,6 +32,7 @@ import { RelatedLinks } from "./related-links";
 import { type IdentifyResult, identifyAt, identifyClick } from "./identify";
 import { IdentifyLayer } from "./identify-layer";
 import { IdentifyCard } from "./unit-card";
+import { bboxRing } from "@/lib/bbox";
 
 // The outline drawn around a hovered footprint or a picked quad.
 const HIGHLIGHT_LINE = { "line-color": "#d1491c", "line-width": 2.5 };
@@ -107,10 +108,6 @@ export type OpenRelated = { itemHref: string; relatedKey: string; title: string;
 // `identify` is a click on a geologic-map raster: the unit under it, or the scan-only notice.
 export type SelectedFeature = { title: string; props: Record<string, unknown>; related?: RelatedTablesInfo;
   identify?: IdentifyResult };
-
-// A [w,s,e,n] bbox → a closed rectangle ring (GeoJSON Polygon coordinates).
-const bboxRing = (b: number[]): GeoJSON.Position[][] =>
-  [[[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]], [b[0], b[1]]]];
 
 // All footprints → one FeatureCollection of bbox rectangles (properties carry href/title for the
 // click-to-open + hover popup). Built once per footprints set; MapLibre handles thousands of rects.

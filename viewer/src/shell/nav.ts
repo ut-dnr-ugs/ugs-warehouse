@@ -43,7 +43,7 @@ export function useNav() {
       to: VIEW_PATH[next.view],
       replace: !push,
       search: (prev) => {
-        const { view: _v, c: _c, i: _i, l: _l, s: _s, sheet, terrain, ...rest } = prev;
+        const { view: _v, c: _c, i: _i, l: _l, s: _s, sheet, terrain, crs, clip, ...rest } = prev;
         // Preview is only ever reached from Discover, so carry the filter state through it → Back
         // restores the filtered result set the user came from.
         const stay = next.view === "discover" || next.view === "preview";
@@ -51,6 +51,9 @@ export function useNav() {
           ...(stay ? rest : withoutDiscover(rest)),
           sheet: next.view === "map" ? next.sheet ?? sheet : undefined,   // the map's own; it doesn't follow you out
           terrain: next.i && next.i === prev.i ? terrain : undefined,     // a new item opens in 2D
+          // Export settings belong to the item they were set on.
+          crs: next.i && next.i === prev.i ? crs : undefined,
+          clip: next.i && next.i === prev.i ? clip : undefined,
           c: next.c || undefined,
           i: next.i || undefined,
           l: layerParam(next.l),
@@ -66,7 +69,7 @@ export function useNav() {
     navigate({
       to: VIEW_PATH.discover,
       search: (prev) => {
-        const { view: _v, c: _c, i: _i, l: _l, s: _s, sheet: _sh, ...rest } = prev;
+        const { view: _v, c: _c, i: _i, l: _l, s: _s, sheet: _sh, crs: _crs, clip: _clip, ...rest } = prev;
         return { ...withoutDiscover(rest), q: opts.q || undefined, category: opts.category || undefined };
       },
     });

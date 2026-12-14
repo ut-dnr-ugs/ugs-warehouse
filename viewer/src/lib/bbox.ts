@@ -10,6 +10,18 @@ export function to2d(b: readonly number[] | undefined): [number, number, number,
   return undefined;
 }
 
+/** The first four numbers of `v` as a box (a URL param), or undefined. */
+export function toBbox(v: unknown): [number, number, number, number] | undefined {
+  if (!Array.isArray(v) || v.length < 4) return undefined;
+  const [w, s, e, n]: unknown[] = v;
+  return typeof w === "number" && typeof s === "number" && typeof e === "number" && typeof n === "number"
+    && [w, s, e, n].every(Number.isFinite) ? [w, s, e, n] : undefined;
+}
+
+/** A [w,s,e,n] box as a closed rectangle ring (GeoJSON Polygon coordinates). */
+export const bboxRing = (b: readonly number[]): GeoJSON.Position[][] =>
+  [[[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]], [b[0], b[1]]]];
+
 /** Whether two boxes share any area (touching edges count). */
 export const overlaps = (a: Bbox, b: Bbox): boolean =>
   a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];

@@ -1,6 +1,7 @@
 // Export: the GeoParquet converted to another format in the browser. The published files themselves
 // are the Assets panel, in `endpoints-panel.tsx`.
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 
 import { currentExports, holdsOneGeomType, subscribeExport } from "@/data/download";
@@ -13,6 +14,8 @@ import { Panel } from "./panel";
 import { exportFindings, type Finding, findingsHeading } from "./export-findings";
 import { isSpatialData } from "./item-view";
 import { to2d } from "@/lib/bbox";
+import { usePreviewBounds } from "@/map/preview-map";
+import { qk } from "@/query-keys";
 
 const EPSG_ITEMS = [
   { value: "4326", label: "WGS 84 (EPSG:4326)" },
@@ -30,6 +33,26 @@ const ROW = "flex w-full items-baseline justify-between gap-3 px-3 py-2 text-lef
   "no-underline hover:bg-muted hover:text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
 const ROW_SUB = "ml-2 text-xs font-normal text-muted-foreground";
 const BBOX_LABELS = ["W", "S", "E", "N"];
+const PRESET_EPSG = new Set(EPSG_ITEMS.map((e) => Number(e.value)).filter(Number.isFinite));
+type Box = [number, number, number, number];
+
+/** A number field that keeps its own text while you type and commits on blur or Enter. An invalid
+ *  value reverts, so a half-typed number never reaches the URL. */
+function CommitNumber({ value, onCommit, valid, ...rest }: {
+  value: number; onCommit: (v: number) => void; valid: (v: number) => boolean;
+} & Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "defaultValue" | "onBlur" | "onKeyDown">) {
+  const commit = (el: HTMLInputElement) => {
+    const v = Number(el.value);
+    if (el.value.trim() !== "" && Number.isFinite(v) && valid(v)) { if (v !== value) onCommit(v); }
+    else el.value = String(value);
+  };
+  return (
+    // Keyed on the value, so a change from outside (reset, map view, back/forward) replaces the text.
+    <input key={value} type="number" defaultValue={value} {...rest}
+      onBlur={(e) => commit(e.currentTarget)}
+      onKeyDown={(e) => { if (e.key === "Enter") commit(e.currentTarget); }} />
+  );
+}
 
 // Carries its own format, so rendering it never reaches back into the mutation's variables.
 type Warning = { fmt: ExportFormat; findings: Finding[] };
@@ -37,10 +60,18 @@ type Warning = { fmt: ExportFormat; findings: Finding[] };
 export function DownloadsPanel({ item }: { item: StacDoc }) {
   const parquet = parquetAsset(item);
   const fullBbox = to2d(item.bbox);
-  const [clipOn, setClipOn] = useState(false);
-  const [bbox, setBbox] = useState<[number, number, number, number]>(fullBbox ?? [0, 0, 0, 0]);
-  const [epsg, setEpsg] = useState(4326);
-  const [customEpsg, setCustomEpsg] = useState(false);
+  // The CRS and clip live in the URL, so a reload or a shared link keeps them (nav.ts drops them
+  // when the item changes).
+  const { crs, clip } = useSearch({ from: "__root__", select: (s) => ({ crs: s.crs, clip: s.clip }) });
+  const navigate = useNavigate();
+  const setExport = (next: { crs?: number; clip?: Box }) =>
+    navigate({ to: ".", replace: true, search: (prev) => ({ ...prev, ...next }) });
+  const epsg = crs ?? 4326;
+  // Only the moment between picking "Other" and typing a code is not in the URL.
+  const [pickedOther, setPickedOther] = useState(false);
+  const customEpsg = pickedOther || !PRESET_EPSG.has(epsg);
+  const viewBounds = usePreviewBounds();
+  const queryClient = useQueryClient();
 
   // The export outlives this component: the panel is keyed per item, so switching items remounts
   // it while the run continues. Reading the module's own state keeps the indicator and Cancel on
@@ -51,7 +82,6 @@ export function DownloadsPanel({ item }: { item: StacDoc }) {
 
   const run = useMutation({
     mutationFn: async ({ fmt, force }: { fmt: ExportFormat; force?: boolean }): Promise<Warning | undefined> => {
-      const clip = clipOn ? bbox : undefined;
       const { beginExport, endRun, exportItem, exportWarnings, startRun } = await import("@/data/download");
       // The ticket is taken BEFORE the pre-flight, which is the slow part — a cancel during it
       // has to suppress the delivery too.
@@ -62,7 +92,11 @@ export function DownloadsPanel({ item }: { item: StacDoc }) {
       // Every format reads the whole GeoParquet into the tab, so every format is pre-flighted.
       // A failed pre-flight just proceeds to the export.
       if (!force) {
-        const w = await exportWarnings(parquet!.href, fmt, clip)
+        const w = await queryClient.fetchQuery({
+          queryKey: qk.exportPreflight(parquet!.href, fmt, clip),
+          queryFn: () => exportWarnings(parquet!.href, fmt, clip),
+          staleTime: Infinity,   // the file and the clip are in the key, so the answer cannot go stale
+        })
           .catch((e) => { console.warn("export pre-flight failed", e); return null; });
         const found = w ? exportFindings(w, fmt) : [];
         if (found.length) { endRun(epoch); return { fmt, findings: found }; }   // no export follows, so release the ticket
@@ -92,7 +126,7 @@ export function DownloadsPanel({ item }: { item: StacDoc }) {
   return (
     <Panel title="Export" note="Converted from the GeoParquet in your browser when you click.">
       <div className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
-        {exportFormatsFor(spatial).map((f) => (
+        {exportFormatsFor(spatial, clip != null).map((f) => (
           <button key={f.id} type="button" aria-disabled={run.isPending} aria-busy={busy === f.id}
             onClick={(e) => {
               if (run.isPending) return;      // aria-disabled keeps it focusable, so guard the click
@@ -136,16 +170,17 @@ export function DownloadsPanel({ item }: { item: StacDoc }) {
             Output CRS
             <UiSelect value={customEpsg ? "other" : String(epsg)} className="px-1.5 py-0.5"
               onValueChange={(v) => {
-                if (v === "other") setCustomEpsg(true);
-                else { setCustomEpsg(false); setEpsg(Number(v)); }
+                if (v === "other") setPickedOther(true);
+                else { setPickedOther(false); setExport({ crs: v === "4326" ? undefined : Number(v) }); }
               }}
               items={EPSG_ITEMS} />
           </label>
           {customEpsg && (
             <label className="flex items-center gap-1">
               EPSG:
-              <input type="number" min={1024} max={999999} value={epsg} autoFocus
-                onChange={(e) => setEpsg(Number(e.target.value))}
+              <CommitNumber min={1024} max={999999} value={epsg} autoFocus
+                valid={(v) => Number.isInteger(v) && v >= 1024 && v <= 999999}
+                onCommit={(v) => setExport({ crs: v === 4326 ? undefined : v })}
                 className="w-24 rounded border border-input bg-card px-1.5 py-0.5 text-foreground" />
             </label>
           )}
@@ -153,20 +188,28 @@ export function DownloadsPanel({ item }: { item: StacDoc }) {
         {fullBbox && (
           <div className="mt-2 text-sm">
             <label className="flex items-center gap-1.5 text-muted-foreground">
-              <input type="checkbox" checked={clipOn} onChange={(e) => setClipOn(e.target.checked)} />
+              <input type="checkbox" checked={clip != null}
+                onChange={(e) => setExport({ clip: e.target.checked ? fullBbox : undefined })} />
               Clip to an area (bbox, EPSG:4326)
             </label>
-            {clipOn && (
+            {clip && (
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                {bbox.map((v, i) => (
+                {clip.map((v, i) => (
                   <label key={i} className="flex items-center gap-1 text-muted-foreground">
                     {BBOX_LABELS[i]}
-                    <input type="number" step="0.01" value={v}
-                      onChange={(e) => setBbox((b) => b.map((x, j) => (j === i ? Number(e.target.value) : x)) as typeof b)}
+                    <CommitNumber step="0.01" value={v}
+                      valid={(x) => (i % 2 === 0 ? Math.abs(x) <= 180 : Math.abs(x) <= 90)}
+                      onCommit={(x) => {
+                        const next: Box = [clip[0], clip[1], clip[2], clip[3]];
+                        next[i] = x;
+                        setExport({ clip: next });
+                      }}
                       className="w-24 rounded border border-input bg-card px-1.5 py-0.5 text-foreground" />
                   </label>
                 ))}
-                <button type="button" onClick={() => setBbox(fullBbox)} className="text-primary">reset</button>
+                <button type="button" disabled={!viewBounds} onClick={() => viewBounds && setExport({ clip: viewBounds })}
+                  className="text-primary disabled:text-muted-foreground">Use map view</button>
+                <button type="button" onClick={() => setExport({ clip: fullBbox })} className="text-primary">reset</button>
               </div>
             )}
           </div>

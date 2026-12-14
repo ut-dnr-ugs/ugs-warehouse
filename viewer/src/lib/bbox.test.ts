@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contains, overlaps, to2d, union } from "./bbox";
+import { bboxRing, contains, overlaps, to2d, toBbox, union } from "./bbox";
 
 describe("bbox", () => {
   it("reads the max corner of a 3D bbox after its heights", () => {
@@ -20,5 +20,17 @@ describe("bbox", () => {
   it("unions boxes, or none", () => {
     expect(union([[0, 0, 1, 1], [-1, 0.5, 0.5, 2]])).toEqual([-1, 0, 1, 2]);
     expect(union([])).toBeUndefined();
+  });
+
+  it("reads a clip from the URL only when it is four finite numbers", () => {
+    expect(toBbox([-112, 40, -111, 41])).toEqual([-112, 40, -111, 41]);
+    expect(toBbox([-112, 40, -111])).toBeUndefined();
+    expect(toBbox(["-112", 40, -111, 41])).toBeUndefined();
+    expect(toBbox([-112, 40, Infinity, 41])).toBeUndefined();
+    expect(toBbox("-112,40,-111,41")).toBeUndefined();
+  });
+
+  it("closes the ring of a box", () => {
+    expect(bboxRing([0, 1, 2, 3])).toEqual([[[0, 1], [2, 1], [2, 3], [0, 3], [0, 1]]]);
   });
 });
