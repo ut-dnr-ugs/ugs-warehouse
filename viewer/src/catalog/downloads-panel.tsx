@@ -13,7 +13,7 @@ import { UiSelect } from "@/ui/select";
 import { Panel } from "./panel";
 import { exportFindings, type Finding, findingsHeading } from "./export-findings";
 import { isSpatialData } from "./item-view";
-import { to2d } from "@/lib/bbox";
+import { to2d, toBbox } from "@/lib/bbox";
 import { usePreviewBounds } from "@/map/preview-map";
 import { qk } from "@/query-keys";
 
@@ -65,7 +65,7 @@ export function DownloadsPanel({ item }: { item: StacDoc }) {
   const { crs, clip } = useSearch({ from: "__root__", select: (s) => ({ crs: s.crs, clip: s.clip }) });
   const navigate = useNavigate();
   const setExport = (next: { crs?: number; clip?: Box }) =>
-    navigate({ to: ".", replace: true, search: (prev) => ({ ...prev, ...next }) });
+    navigate({ to: ".", replace: true, search: (prev) => ({ ...prev, ...next, ...("clip" in next ? { clip: toBbox(next.clip) } : {}) }) });
   const epsg = crs ?? 4326;
   // Only the moment between picking "Other" and typing a code is not in the URL.
   const [pickedOther, setPickedOther] = useState(false);

@@ -359,6 +359,27 @@ describe("DownloadsPanel", () => {
     expect(west()).toHaveProperty("value", "-113.5");
   });
 
+  it("keeps the clip when the CRS changes, and orders an inverted edge", async () => {
+    show();
+    await userEvent.click(screen.getByText("Projection & area"));
+    await userEvent.click(screen.getByLabelText(/Clip to an area/));
+    const west = () => screen.getByLabelText("W");
+    await userEvent.clear(west());
+    await userEvent.type(west(), "-100{Enter}");
+    expect(router.get().clip).toEqual([-109, 37, -100, 42]);
+  });
+
+  it("keeps the clip when a custom CRS is committed", async () => {
+    router.navigate({ search: () => ({ crs: 6341, clip: [-112, 40, -111, 41] }) });
+    show();
+    await userEvent.click(screen.getByText("Projection & area"));
+    const code = screen.getAllByRole("spinbutton").find((el) => el.getAttribute("value") === "6341");
+    if (!code) throw new Error("no custom CRS field");
+    await userEvent.clear(code);
+    await userEvent.type(code, "6350{Enter}");
+    expect(router.get()).toMatchObject({ crs: 6350, clip: [-112, 40, -111, 41] });
+  });
+
   it("reads the CRS from the URL", async () => {
     router.navigate({ search: () => ({ crs: 26912 }) });
     show();

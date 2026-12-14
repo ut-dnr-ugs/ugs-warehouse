@@ -10,12 +10,17 @@ export function to2d(b: readonly number[] | undefined): [number, number, number,
   return undefined;
 }
 
-/** The first four numbers of `v` as a box (a URL param), or undefined. */
+/** The first four numbers of `v` as a box (a URL param), or undefined. Edges are ordered and
+ *  clamped to the globe: a hand-typed W > E, or a zoomed-out map's bounds past ±180, would
+ *  otherwise reach ST_MakeEnvelope and export nothing. */
 export function toBbox(v: unknown): [number, number, number, number] | undefined {
   if (!Array.isArray(v) || v.length < 4) return undefined;
   const [w, s, e, n]: unknown[] = v;
-  return typeof w === "number" && typeof s === "number" && typeof e === "number" && typeof n === "number"
-    && [w, s, e, n].every(Number.isFinite) ? [w, s, e, n] : undefined;
+  if (typeof w !== "number" || typeof s !== "number" || typeof e !== "number" || typeof n !== "number"
+    || ![w, s, e, n].every(Number.isFinite)) return undefined;
+  const lon = (x: number) => Math.min(180, Math.max(-180, x));
+  const lat = (y: number) => Math.min(90, Math.max(-90, y));
+  return [lon(Math.min(w, e)), lat(Math.min(s, n)), lon(Math.max(w, e)), lat(Math.max(s, n))];
 }
 
 /** A [w,s,e,n] box as a closed rectangle ring (GeoJSON Polygon coordinates). */
