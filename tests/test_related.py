@@ -350,10 +350,11 @@ def test_sort_columns_fk_then_first_time_column():
 
 
 def test_child_select_quotes_and_orders():
-    sql = related._child_select("gw", "gw_reading_current", ["monitoring_locationid", 'odd"col'])
+    sql = related._child_select("gw", "gw_reading_current", ["monitoring_locationid", 'odd"col'],
+                                frozenset({"monitoring_locationid"}))
     assert sql == ('SELECT * FROM "gw"."gw_reading_current" '
-                   'ORDER BY "monitoring_locationid", "odd""col"')
-    assert related._child_select("s", "t", [], 5) == 'SELECT * FROM "s"."t" LIMIT 5'
+                   'ORDER BY "monitoring_locationid" COLLATE "C", "odd""col"')
+    assert related._child_select("s", "t", [], limit=5) == 'SELECT * FROM "s"."t" LIMIT 5'
 
 
 class _WidthCon:

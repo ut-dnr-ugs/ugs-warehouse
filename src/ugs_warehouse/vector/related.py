@@ -155,19 +155,22 @@ def _sort_columns(rel: dict, business_schema: dict) -> list[str]:
     return fk + ([when] if when else [])
 
 
-def _child_select(schema: str, table: str, order: list[str], limit: int | None = None) -> str:
-    """Native Postgres SELECT of a child table: Postgres sorts (on its FK index), not DuckDB, whose
-    sort would spill a multi-GB table under source's 128 MB max_memory."""
+def _child_select(schema: str, table: str, order: list[str], text: frozenset[str] = frozenset(),
+                  limit: int | None = None) -> str:
+    """Native Postgres SELECT of a child table. Postgres sorts, so DuckDB only streams rows to the
+    writer and its memory stays flat however big the child is. Text keys sort in the "C"
+    collation, the byte order of Parquet min/max stats; a locale order makes row groups overlap."""
     sql = f"SELECT * FROM {_ident(schema)}.{_ident(table)}"
     if order:
-        sql += " ORDER BY " + ", ".join(_ident(c) for c in order)
+        sql += " ORDER BY " + ", ".join(
+            _ident(c) + (' COLLATE "C"' if c in text else "") for c in order)
     return sql + (f" LIMIT {limit}" if limit else "")
 
 
 def _rows_per_group(con, schema: str, table: str) -> int:
     """Rows per group near sink_archive's byte target, from the average JSON width of a sample.
     JSON runs several times the zstd size, so groups land near 1-2 MB on disk."""
-    sample = _child_select(schema, table, [], _SAMPLE_ROWS)
+    sample = _child_select(schema, table, [], limit=_SAMPLE_ROWS)
     row = con.execute("SELECT avg(len(to_json(u))) FROM postgres_query(?, ?) u",
                       [source.PG_ALIAS, sample]).fetchone()
     per_row = float(row[0] or 0) if row else 0.0
@@ -191,7 +194,13 @@ def _materialize_child(con, child_topic: str, schema: str, display: str | None,
         with tempfile.TemporaryDirectory() as tmp:
             local = os.path.join(tmp, f"{table}.parquet")
             rows = _rows_per_group(con, schema, table)
-            select = _child_select(schema, table, _sort_columns(rel, business_schema))
+            # Real column types, not the registry's: a stale registry column must not fail the COPY.
+            types = dict(con.execute(
+                f'SELECT column_name, column_type FROM (DESCRIBE {source.PG_ALIAS}."{schema}"."{table}")'
+            ).fetchall())
+            order = [c for c in _sort_columns(rel, business_schema) if c in types]
+            text = frozenset(c for c in order if types[c] == "VARCHAR")
+            select = _child_select(schema, table, order, text)
             # postgres_query is one ordered stream and COPY keeps insertion order, so the sort holds.
             con.execute(
                 f"COPY (SELECT * FROM postgres_query({_q(source.PG_ALIAS)}, {_q(select)})) "
