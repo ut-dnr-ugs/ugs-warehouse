@@ -196,8 +196,8 @@ The Hosting *site* is tofu-managed (`infra/firebase.tf`). Served at
 
 1. Add the repo secret `FIREBASE_SERVICE_ACCOUNT_UT_DNR_UGS_MAPS_PROD` — copy the value from
    `ugs-map-viewer`, which already holds a key for the same project.
-2. Optional repo variables `VITE_FEATURES_BASE` / `VITE_TILES_BASE`: the deployed OGC API Features
-   and tiles URLs. Cloud Build resolves these with `gcloud run services describe`; an Action has no
+2. Optional repo variables `VITE_FEATURES_BASE` / `VITE_GEOSERVICES_BASE`: the deployed OGC API
+   Features and FeatureServer URLs. Cloud Build resolves these with `gcloud run services describe`; an Action has no
    GCP credentials, so they are variables here. Left unset, the viewer hides those links rather
    than printing dead ones.
 
@@ -279,15 +279,19 @@ rotting because the script fails when the table is wrong. See `scripts/check_gra
 | warehouse-deploy@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | roles/firebasehosting.admin | project | ut-dnr-ugs-maps-prod | **NOT Terraform-managed** — granted out-of-band for #220 (2026-09-03). Missing this and both Firebase deploy workflows fail closed with no image published |
 | warehouse-deploy@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | projects/ut-dnr-ugs-maps-prod/roles/warehouseIapDeploy | project | ut-dnr-ugs-maps-prod | **NOT Terraform-managed** — the app stack applies AS this SA, which cannot manage its own privileged role. Without it the deploy cannot set IAP IAM/settings on review-api. Permission list lives in `infra/roles/warehouseIapDeploy.yaml` |
 | warehouse-deploy@ut-dnr-ugs-maps-prod.iam.gserviceaccount.com | roles/cloudbuild.builds.editor | project | ut-dnr-ugs-backend-tools | **NOT Terraform-managed** — needed to manage Cloud Build triggers, which live in the build project, not `project_id`. |
+| warehouse-run@ut-dnr-ugs-backend-tools.iam.gserviceaccount.com | projects/ut-dnr-ugs-maps-prod/roles/warehouseCdnInvalidate | project | ut-dnr-ugs-maps-prod | **NOT Terraform-managed** — the URL map is outside tofu. Without it the ingest, restyle and retire jobs cannot invalidate a changed layer's FeatureServer paths; the layers stay pending and the run fails. Permission list lives in `infra/roles/warehouseCdnInvalidate.yaml` |
+| 534590904912-compute@developer.gserviceaccount.com | projects/ut-dnr-ugs-maps-prod/roles/warehouseCdnInvalidate | project | ut-dnr-ugs-maps-prod | **NOT Terraform-managed**, as above. Without it `deploy-geoservices` or `deploy-imageserver` fails after the rollout when a new release must clear the CDN cache |
 <!-- check-grants:end -->
 
 A custom role's *binding* is checked above; its *permission list* is not — a policy only records
-which role is bound, never what the role contains. `infra/roles/warehouseIapDeploy.yaml` holds that
-list, and re-applying it is one command:
+which role is bound, never what the role contains. `infra/roles/<role>.yaml` holds that list, and
+re-applying it is one command (`create` the first time):
 
 ```bash
 gcloud iam roles update warehouseIapDeploy \
   --project=ut-dnr-ugs-maps-prod --file=infra/roles/warehouseIapDeploy.yaml
+gcloud iam roles update warehouseCdnInvalidate \
+  --project=ut-dnr-ugs-maps-prod --file=infra/roles/warehouseCdnInvalidate.yaml
 ```
 
 `534590904912-compute@developer.gserviceaccount.com` is the project's default Compute SA — see
@@ -315,6 +319,16 @@ gcloud scheduler jobs create http warehouse-nightly \
   no HMAC). DuckLake writes via obstore-fsspec — same auth. No gcsfuse, no GCS extension.
 - **Service (Pub/Sub push)** — deployed by `cloudbuild.yaml` (`deploy-service`) and wired
   by the `wire-pubsub` step. See **§4** for the two IAM grants still needed (GCP perms).
+- **ImageServer** (`ugs-warehouse-imageserver`): `deploy-imageserver` creates it, then
+  `infra/imageserver.tf` imports it and adds the NEG and CDN backend; the maps-assets URL map routes
+  its paths (route rules in that file). `smoke-geoservices` fails until that route exists.
+- **CDN cache on deploy.** `scripts/deploy_geoservice.sh` sets `SERVED_BUILD` on each FeatureServer
+  and ImageServer revision: the release its Dockerfile pins plus a hash of that Dockerfile. When it
+  differs from the revision that takes the most traffic, the deploy clears the CDN cache of
+  `api.geology.utah.gov` (the FeatureServer `/*`, the ImageServer `/ugs/rest/services/*`); any
+  other deploy keeps it. If the clear fails, the step prints the command and fails. A rerun of the
+  build does not clear again, because the new revision already serves that build: run the printed
+  command.
 
 ## Environment variables
 
@@ -334,7 +348,7 @@ separate deploy such as review.
 | `WAREHOUSE_{ARCHIVE,PMTILES,THUMBS,FEATURES,OVERRIDES}_PREFIX` | `warehouse/{geoparquet,pmtiles,thumbs,featureserv,overrides}` | Per-artifact object prefixes |
 | `WAREHOUSE_CATALOG_ID`, `WAREHOUSE_CATALOG_TITLE` | `ugs-warehouse`, `Utah Geological Survey data warehouse` | Root catalog id and title |
 | `WAREHOUSE_EXTERNAL_CATALOGS` | USWB catalog | JSON list of `[url, title]` linked under the root |
-| `WAREHOUSE_LICENSE`, `WAREHOUSE_LICENSE_URL` | `CC-BY-4.0` and its URL | License stamped on collections |
+| `WAREHOUSE_LICENSE`, `WAREHOUSE_LICENSE_URL` | `other` and optional URL | License stamped on collections |
 | `WAREHOUSE_STAGED_SOURCE_BUCKETS` | `stagedrasters` | Comma list of buckets a raster promote may copy from |
 | `PGF_BASE_URL` | the features service `run.app` URL | OGC API Features base advertised in the catalog |
 | `STYLES_CDN_BASE`, `STYLES_INDEX_URL`, `STYLES_INDEX_OBJECT` | `{PUBLIC_BASE_URL}/styles`, `{STYLES_CDN_BASE}/index.json`, `styles/index.json` | ugs-styles manifest location |
@@ -365,6 +379,10 @@ separate deploy such as review.
 | `INGEST_JOB`, `INGEST_JOB_REGION`, `INGEST_JOB_PROJECT` | `ugs-warehouse-ingest`, `us-central1`, none (required) | Job the push handler starts |
 | `INGEST_INLINE` | `0` | `1` ingests inside the handler (local dev, tests) |
 | `RETIRE_REQUESTED_BY` | none | Operator identity the ops console passes to a retire run |
+| `CDN_URL_MAP`, `CDN_PROJECT` | none | URL map whose CDN the ingest, restyle and retire jobs invalidate a changed layer's FeatureServer paths on (`core/cdn.py`); unset marks and invalidates nothing |
+| `CDN_HOST`, `CDN_SERVICES_PATH` | none, `/ugs/rest/services` | Host and path prefix of the invalidated paths: `/`, `{CDN_SERVICES_PATH}` and `{CDN_SERVICES_PATH}/` exactly (the layer list and services directory), and per item `{CDN_SERVICES_PATH}/{item id}` exactly plus `{CDN_SERVICES_PATH}/{item id}/*`. A path without a trailing `*` matches only itself, with any query string |
+| `CDN_INVALIDATE_DELAY_S` | `360` | Seconds to wait first, so the servers have reloaded the layer (`CACHE_TTL` 300 + 60) before the CDN refetches it |
+| `CDN_PENDING_PREFIX` | `_cdn/pending` | Where a job marks a layer pending, one object per item id, until its invalidation succeeds |
 
 ### DuckLake maintenance (`vector/maintain.py`)
 
@@ -384,7 +402,7 @@ separate deploy such as review.
 | `PUBS_TABLE`, `PUBS_ATT_TABLE` | Postgres: `pubs.ugspubsdraft2`, `pubs.attached_data`; MySQL: `pubsdb`, `pubsattacheddata` | Feed tables |
 | `GEOLMAP_{COG,FOOTPRINTS,MOSAIC,UNITS,3D,VECTORS}_PREFIX` | `geolmap/{cogs,footprints,mosaics,units,3d,vectors}` | Pub artifact prefixes |
 | `GEOLMAP_SOURCES_PREFIX` | `geolmap/sources/30x60` | Placed 30x60 source rasters the harvest warps when present |
-| `PUB_{FILES,THUMB,CONTENTS,SEARCH,FULLTEXT,EMB}_PREFIX` | `pubs/{files,thumbs,contents,search,fulltext,embeddings}` | Pub sidecar prefixes |
+| `PUB_{FILES,THUMB,CONTENTS,SEARCH,FULLTEXT,EMB}_PREFIX` | `pubs/{files,thumbs,contents,search,fulltext,embeddings}` | Pub sidecar prefixes. Ingest keeps its Crossref DOI snapshot beside `PUB_FILES_PREFIX` (`pubs/doi-registry.json`), so a sandbox ingest sets `PUB_FILES_PREFIX` too |
 | `PUB_GRAPH_PREFIX`, `PUB_FTS_OBJECT`, `PUB_VSS_OBJECT` | `graph`, `pubs/search/pubs-fts.duckdb`, `pubs/search/pubs-vss.duckdb` | Graph and search outputs |
 | `COG_COMPRESS`, `COG_QUALITY`, `COG_DPI`, `COG_ZOOM_STRATEGY` | `deflate`, `90`, `600`, `auto` | COG build settings |
 | `COLOR_SAT_FLOOR` | `8` | Color spread below which a raster counts as grayscale |
@@ -392,7 +410,7 @@ separate deploy such as review.
 | `GEOLMAP_MANIFEST`, `HARVEST_REPORT`, `HARVEST_REPORT_GCS` | none, `harvest-report.json`, none | Harvest input manifest and run report |
 | `PUB_THUMB_PX`, `PUB_THUMB_MAX_PDF_MB` | `400`, `1000` | Cover thumbnail size and PDF download cap |
 | `MIRROR_WORKERS`, `MIRROR_MAX_MB` | `4`, `0` (no cap) | Source-file mirror concurrency and size cap |
-| `MOSAIC_MINZOOM`, `MOSAIC_WEBP_QUALITY`, `MOSAIC_WORK_DIR` | `4`, `90`, system temp | Raster mosaic build |
+| `MOSAIC_MINZOOM`, `MOSAIC_WEBP_QUALITY`, `MOSAIC_COG_MAXZOOM`, `MOSAIC_WORK_DIR` | `4`, `90`, `15`, system temp | Raster mosaic build (PMTiles and WebP COG) |
 | `PUB_GRAPH_SIMILAR_K` | `5` | Neighbours per pub in the graph |
 | `EMBED_MODEL`, `EMBED_CHUNK_CHARS`, `FASTEMBED_CACHE` | `BAAI/bge-small-en-v1.5`, `1200`, none | Embedding job |
 | `POSTGREST_URL` | the seamless-units PostgREST URL | Units source when no DSN is set (`units_pmtiles.py`) |

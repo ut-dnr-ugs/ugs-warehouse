@@ -21,8 +21,9 @@ dependencies = [
   "CacheControl>=0.14",  # caches the signing keys (iap.py)
   "pytz>=2024.1",        # DuckDB timestamptz -> Python conversion
   "rustac>=0.9",         # writes the stac-geoparquet item mirror (core/item_mirror.py); no deps
-  # NB: no pyarrow / shapely — the vector ingest streams Postgres→DuckDB→CDN entirely in DuckDB
-  # (no Python materialization). They live in the [pubs] extra (geopandas/pyogrio need them).
+  "pyarrow>=23",         # writes the archive GeoParquet with a page index (vector/sink_archive.py)
+  # NB: no shapely — the vector ingest streams Postgres→DuckDB→CDN in DuckDB; pyarrow only writes
+  # DuckDB's Arrow batches out. shapely lives in the [pubs] extra (geopandas/pyogrio need it).
 ]
 
 [project.optional-dependencies]
@@ -30,8 +31,7 @@ dependencies = [
 # and pre-commit enforce; an unpinned floor let a fresh install drift to a newer
 # ruff and turn CI red. Keep this in lockstep with the ruff-pre-commit `rev` in
 # .pre-commit-config.yaml (bump both together, e.g. via Renovate).
-# httpx: starlette's TestClient is built on it — needed by tests/test_tiles_esri.py, which is the
-# only automated check that sees the tiles service's Esri path contract.
+# httpx: starlette's TestClient is built on it.
 # rashid: the Portolan validator, run by tests/test_portolan_conformance.py against a catalog the
 # real builders write. It pulls the raster stack (rasterio, pyarrow, pyproj), which the base
 # install deliberately avoids — the cost is ~400MB in CI and nothing in the runtime images. The
@@ -42,7 +42,7 @@ dependencies = [
 # duckdb below 1.6, so CI tests a 1.5 duckdb until gpio moves.
 # pyyaml: tests/test_thumbs_trigger.py parses cloudbuild.yaml to pin the thumbs job's deploy args
 # to what core/jobs.py sends; declared, not left to pre-commit's dependency, so it can't vanish.
-dev = ["pytest>=8", "ruff==0.16.0", "pre-commit>=3.7", "pystac[validation]>=1.11", "httpx>=0.27",
+dev = ["pytest>=8", "ruff==0.17.0", "pre-commit>=3.7", "pystac[validation]>=1.11", "httpx>=0.27",
        "rashid>=0.1.8", "geopandas>=1.0", "shapely>=2.0", "rio-stac>=0.12", "geoparquet-io>=1.6",
        "pyyaml>=6"]
 # pubs/COG producer — heavy raster deps; installed in Dockerfile.harvest (needs system
@@ -55,6 +55,9 @@ pubs = [
   "geopandas>=1.0",
   "pyogrio>=0.9",
   "pyarrow>=17",         # geopandas parquet IO (base ingest no longer needs it)
+  "pandas>=2.1",         # typed tables from sheets and CSV (DataFrame.map needs 2.1) - pubs/sheets.py
+  "openpyxl>=3.1",       # .xlsx attachments, read-only - pubs/sheets.py
+  "xlrd>=2.0.1",         # legacy .xls attachments (xlrd 2 reads only .xls) - pubs/sheets.py
   "shapely>=2.0",        # geopandas geometry
   "pygltflib>=1.16",     # 3D fence glTF export — pubs/threed.py
   "mapbox-earcut>=1.0",  # polygon triangulation for the glTF mesh — pubs/threed.py
@@ -99,5 +102,9 @@ target-version = "py311"
 #   E4/E7/E9 = pycodestyle (imports, statements, syntax)
 #   F        = pyflakes (real errors: undefined names, unused imports)
 #   I        = import sorting (auto-fixable)
+#   C901     = mccabe complexity
 # Grow this set deliberately, ideally org-wide, not by accident.
-select = ["E4", "E7", "E9", "F", "I"]
+select = ["E4", "E7", "E9", "F", "I", "C901"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12

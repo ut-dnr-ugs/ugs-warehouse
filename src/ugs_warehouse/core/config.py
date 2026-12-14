@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 
 # GCS bucket all artifacts are written to (private; served publicly via the CDN).
 BUCKET = os.environ.get("WAREHOUSE_BUCKET", "ut-dnr-ugs-maps-prod-public")
@@ -80,8 +81,9 @@ THUMBS_PREFIX = os.environ.get("WAREHOUSE_THUMBS_PREFIX", "warehouse/thumbs")
 # fields the source doesn't carry reliably. Edited from the ops console.
 OVERRIDES_PREFIX = os.environ.get("WAREHOUSE_OVERRIDES_PREFIX", "warehouse/overrides")
 # The layer list the OGC API Features service (featureserv/) reads at startup, written by the
-# catalog refresh.
-FEATURES_PREFIX = os.environ.get("WAREHOUSE_FEATURES_PREFIX", "warehouse/featureserv")
+# catalog refresh. Next to the catalog it lists, so a sandbox refresh never replaces prod's.
+FEATURES_PREFIX = os.environ.get("WAREHOUSE_FEATURES_PREFIX",
+                                 posixpath.join(posixpath.dirname(posixpath.normpath(STAC_PREFIX)), "featureserv"))
 
 # Canonical media types for the cloud-native artifacts — one source of truth across all producers
 # (was redefined in ~8 sink/harvest modules).
@@ -100,11 +102,10 @@ PGF_BASE_URL = os.environ.get(
 ).rstrip("/")
 
 
-# License + attribution. Utah state geospatial data defaults to CC-BY-4.0 per UGRC policy
-# (gis.utah.gov/documentation/policy/license) — an SPDX id, not the placeholder "proprietary".
+# License + attribution. Defaults to "other" pending finalized licensing terms.
 # Override per-deployment if a given dataset carries different terms.
-DATA_LICENSE = os.environ.get("WAREHOUSE_LICENSE", "CC-BY-4.0")  # SPDX identifier
-LICENSE_URL = os.environ.get("WAREHOUSE_LICENSE_URL", "https://creativecommons.org/licenses/by/4.0/")
+DATA_LICENSE = os.environ.get("WAREHOUSE_LICENSE", "other")
+LICENSE_URL = os.environ.get("WAREHOUSE_LICENSE_URL", "")
 
 # STAC `providers` block — who produced/licenses/hosts the data. UGS is all three here.
 PROVIDERS = [
@@ -123,6 +124,17 @@ def archive_path(stem: str) -> str:
     """The topic's latest GeoParquet pointer. Flat, so it resolves from the stem alone —
     unlike the item path, which also needs the target's mart schema."""
     return f"{ARCHIVE_PREFIX}/{stem}/{stem}.parquet"
+
+
+def overview_path(stem: str, level: int) -> str:
+    """The topic's GeoParquet generalized for one drawing scale, level 1 the finest
+    (vector/sink_archive.py)."""
+    return f"{ARCHIVE_PREFIX}/{stem}/{stem}_overview_{level}.parquet"
+
+
+def geojson_path(stem: str) -> str:
+    """The topic's GeoJSON copy, written beside a small archive (vector/sink_archive.py)."""
+    return f"{ARCHIVE_PREFIX}/{stem}/{stem}.geojson"
 
 
 def topic_thumbnail_path(stem: str) -> str:

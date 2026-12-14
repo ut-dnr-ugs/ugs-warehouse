@@ -1,93 +1,48 @@
 // "Developer" section of the item-detail page: view the exact STAC item.json the CDN served (the
-// ground truth behind the rendered panels), copy it, or open the raw .json. A modal — closable via
-// the header button or Escape; on open it moves focus in and locks body scroll, and on close it
-// restores focus to the trigger. Ported from the reference StacJsonDialog onto the viewer's tokens.
-import { useEffect, useMemo, useRef, useState } from "react";
+// ground truth behind the rendered panels), copy it, or open the raw .json. Base UI's Dialog (as
+// the What's-here picker uses) handles focus, Escape, the scroll lock and the portal.
+import { useMemo } from "react";
+import { Dialog } from "@base-ui/react/dialog";
 
-import type { StacDoc } from "@/stac";
+import { CopyBtn } from "./endpoints-panel";
+import { selfHrefOf, type StacDoc } from "@/stac";
 
-// The item's own STAC URL (rel=self) — an "open .json" target where the catalog carries one.
-const selfHrefOf = (item: StacDoc): string | undefined =>
-  item.links?.find((l) => l.rel === "self")?.href;
+const closeX = "flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-hover hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 
-export function StacJson({ item, title = "STAC item JSON" }: { item: StacDoc; title?: string }) {
-  const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
+export function StacJson({ item, base, title = "STAC item JSON" }: { item: StacDoc; base?: string; title?: string }) {
   const json = useMemo(() => JSON.stringify(item, null, 2), [item]);
-  const self = selfHrefOf(item);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-
-  useEffect(() => {
-    if (!open) return;
-    const restoreTo = document.activeElement as HTMLElement | null;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    closeRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { setOpen(false); return; }
-      // Trap Tab inside the dialog so focus can't wander to the inert page behind it.
-      if (e.key === "Tab") {
-        const f = panelRef.current?.querySelectorAll<HTMLElement>('a[href], button:not([disabled])');
-        if (!f || f.length === 0) return;
-        const first = f[0], last = f[f.length - 1];
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
-      restoreTo?.focus?.();
-    };
-  }, [open]);
-
-  const copy = () => {
-    navigator.clipboard?.writeText(json);
-    setCopied(true);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), 1200);
-  };
+  // The published self link is relative (./{id}.json): resolve it against where the doc came from,
+  // not the viewer page. Without a base, a relative link would 404, so offer none.
+  const self = base ? selfHrefOf(item, base) : undefined;
+  const openLink = self && (
+    <a href={self} target="_blank" rel="noopener" className="text-sm text-primary no-underline hover:underline">Open .json ↗</a>
+  );
 
   return (
-    <>
+    <Dialog.Root>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => setOpen(true)}
+        <Dialog.Trigger
           className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:border-primary hover:text-primary">
           View STAC JSON
-        </button>
-        {self && (
-          <a href={self} target="_blank" rel="noopener"
-            className="text-sm text-primary no-underline hover:underline">Open .json ↗</a>
-        )}
+        </Dialog.Trigger>
+        {openLink}
       </div>
-
-      {open && (
-        <div role="dialog" aria-modal="true" aria-label={title}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div aria-hidden onClick={() => setOpen(false)} className="absolute inset-0 bg-black/50" />
-          <div ref={panelRef} className="relative z-10 flex max-h-[85vh] w-full max-w-3xl flex-col rounded-lg border border-border bg-card shadow-xl">
-            <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-              <h2 className="text-sm font-semibold text-card-foreground">{title}</h2>
-              <div className="flex items-center gap-1.5">
-                <button type="button" onClick={copy}
-                  className="rounded border border-border bg-card px-2 py-1 text-xs text-foreground hover:border-primary">
-                  {copied ? "copied" : "copy"}
-                </button>
-                <button ref={closeRef} type="button" aria-label="Close" onClick={() => setOpen(false)}
-                  className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-hover hover:text-foreground">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-                    strokeLinecap="round" aria-hidden><path d="M6 6l12 12M18 6L6 18" /></svg>
-                </button>
-              </div>
-            </div>
-            <pre className="overflow-auto p-4 font-mono text-xs leading-relaxed text-card-foreground">{json}</pre>
+      <Dialog.Portal>
+        {/* Above the Utah header, which sits at z-index 3000 and otherwise covers the title bar. */}
+        <Dialog.Backdrop className="fixed inset-0 z-3100 bg-black/50" />
+        <Dialog.Popup className="fixed left-1/2 top-1/2 z-3101 flex max-h-modal w-[calc(100vw-2rem)] max-w-5xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl">
+          <div className="flex items-center gap-3 border-b border-border px-4 py-3">
+            <Dialog.Title className="min-w-0 flex-1 truncate text-base font-semibold text-card-foreground">{title}</Dialog.Title>
+            {openLink}
+            <CopyBtn text={json} className="px-2.5 py-1 text-sm" />
+            <Dialog.Close className={closeX} aria-label="Close">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                strokeLinecap="round" aria-hidden><path d="M6 6l12 12M18 6L6 18" /></svg>
+            </Dialog.Close>
           </div>
-        </div>
-      )}
-    </>
+          <pre className="min-h-0 flex-1 overflow-auto bg-muted/40 p-4 font-mono text-xs leading-relaxed text-card-foreground">{json}</pre>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

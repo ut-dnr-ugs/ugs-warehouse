@@ -1,5 +1,215 @@
 # Changelog
 
+## [1.19.0](https://github.com/ut-dnr-ugs/ugs-warehouse/compare/v1.18.1...v1.19.0) (2026-12-09)
+
+
+### Features
+
+* **vector:** discover the gwportal mart schema ([139eda6](https://github.com/ut-dnr-ugs/ugs-warehouse/commit/139eda64cb94a09c436d701655303186d4d29b09))
+
+## [1.18.1](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.18.0...v1.18.1) (2026-11-03)
+
+
+### Bug Fixes
+
+* **overviews:** make geometry valid before the merge, so hazards topics get overviews ([#713](https://github.com/UGS-GIO/ugs-warehouse/issues/713)) ([3133cd6](https://github.com/UGS-GIO/ugs-warehouse/commit/3133cd63306f1c6b905201a395d6bd8c5aa4252a))
+* **viewer:** fix the item page's Open .json link and rebuild the STAC JSON dialog ([#708](https://github.com/UGS-GIO/ugs-warehouse/issues/708)) ([8361aa6](https://github.com/UGS-GIO/ugs-warehouse/commit/8361aa67cb26c80cbbc56da93ba437b8c706fdc8))
+* **viewer:** use checkboxes instead of colored squares in the layer list ([#716](https://github.com/UGS-GIO/ugs-warehouse/issues/716)) ([4268105](https://github.com/UGS-GIO/ugs-warehouse/commit/426810599cd38acfa882b662b376f38df7019d68))
+
+
+### Performance Improvements
+
+* **archive:** write 256 KiB / 8,192-row pages and 8 MB row groups ([#712](https://github.com/UGS-GIO/ugs-warehouse/issues/712)) ([c082c7d](https://github.com/UGS-GIO/ugs-warehouse/commit/c082c7d6704850fe9a6c4281bfbc29c010609197))
+* **geoservices:** run the FeatureServer on 4 vCPU ([#714](https://github.com/UGS-GIO/ugs-warehouse/issues/714)) ([86b8190](https://github.com/UGS-GIO/ugs-warehouse/commit/86b8190fc779cae6dbb4d99ecb6434b30cfc2ade))
+
+## [1.18.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.17.0...v1.18.0) (2026-10-27)
+
+
+### Features
+
+* **vector:** merge each class's features per block in the statewide overview ([#693](https://github.com/UGS-GIO/ugs-warehouse/issues/693)) ([1f4e491](https://github.com/UGS-GIO/ugs-warehouse/commit/1f4e49116cc9a6d0fcf7ae2cd05b9a13ee17b943))
+
+
+### Bug Fixes
+
+* **deps:** bump the FeatureServer to v0.7.2 ([#690](https://github.com/UGS-GIO/ugs-warehouse/issues/690)) ([00f17c7](https://github.com/UGS-GIO/ugs-warehouse/commit/00f17c7c03303120b289089aa6b8f0160c72dd3d))
+
+## [1.17.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.16.1...v1.17.0) (2026-10-26)
+
+
+### Features
+
+* **pubs:** write each publication's scale as a number and read more scale forms ([#679](https://github.com/UGS-GIO/ugs-warehouse/issues/679)) ([59115c0](https://github.com/UGS-GIO/ugs-warehouse/commit/59115c01f60c8926fa3804e657e5a51ccbdc823c))
+* **viewer:** live, filter-aware Discover search with scannable cards and year and scale filters ([502fbcf](https://github.com/UGS-GIO/ugs-warehouse/commit/502fbcfb605e5aad72eb09ade05b65c900b78370))
+* **viewer:** rework What's here, add field tools and cancel all offline downloads ([#670](https://github.com/UGS-GIO/ugs-warehouse/issues/670)) ([b042731](https://github.com/UGS-GIO/ugs-warehouse/commit/b0427313f6f40ee7b90025270f9015b84d98b492))
+* **viewer:** search the map by quadrangle, coordinates, PLSS and geologic unit ([#671](https://github.com/UGS-GIO/ugs-warehouse/issues/671)) ([229ab62](https://github.com/UGS-GIO/ugs-warehouse/commit/229ab62ecc2f776ea97f267df99c77f723613977))
+
+
+### Bug Fixes
+
+* **deps:** build the FeatureServer from cloud-native-geoservices v0.7.1 ([#682](https://github.com/UGS-GIO/ugs-warehouse/issues/682)) ([7a0e32a](https://github.com/UGS-GIO/ugs-warehouse/commit/7a0e32a37882b99ee960587a22cfbdebd6ac7516))
+* **vector:** skip raw layer names as item titles and fall back to the style's title ([#675](https://github.com/UGS-GIO/ugs-warehouse/issues/675)) ([58eb122](https://github.com/UGS-GIO/ugs-warehouse/commit/58eb122c2c1dc32826c57e34d7647158a1363de6))
+* **viewer:** show the ImageServer link on a publication page with a COG ([#681](https://github.com/UGS-GIO/ugs-warehouse/issues/681)) ([b3a84a5](https://github.com/UGS-GIO/ugs-warehouse/commit/b3a84a5e57fba8e07945a24079fc98eff4be845d))
+
+## [1.16.1](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.16.0...v1.16.1) (2026-10-25)
+
+
+### Bug Fixes
+
+* **cdn:** cache FeatureServer and ImageServer responses on the CDN for a week ([#662](https://github.com/UGS-GIO/ugs-warehouse/issues/662)) ([b789e9b](https://github.com/UGS-GIO/ugs-warehouse/commit/b789e9bb54ff11cd653f1245b2e1b82724b1666a))
+
+## [1.16.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.15.1...v1.16.0) (2026-10-25)
+
+
+### Features
+
+* **cdn:** invalidate the api CDN when a layer or a server release changes ([#654](https://github.com/UGS-GIO/ugs-warehouse/issues/654)) ([102c39d](https://github.com/UGS-GIO/ugs-warehouse/commit/102c39d21ea7769e0b30917c6945081793d5c1c0))
+* **mosaics:** bake each mosaic tier as a WebP COG beside its PMTiles ([#650](https://github.com/UGS-GIO/ugs-warehouse/issues/650)) ([87e9904](https://github.com/UGS-GIO/ugs-warehouse/commit/87e9904bb4df8ae33dd1251f3332376b9747d6c7))
+* **viewer:** link the ArcGIS ImageServer and Map Viewer from the item endpoints panel ([#659](https://github.com/UGS-GIO/ugs-warehouse/issues/659)) ([a3e529e](https://github.com/UGS-GIO/ugs-warehouse/commit/a3e529edeef765fa2bd6250ecbb6108eed0528a8))
+
+## [1.15.1](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.15.0...v1.15.1) (2026-10-25)
+
+
+### Bug Fixes
+
+* **deps:** build the FeatureServer and ImageServer from cloud-native-geoservices v0.7.0 ([#656](https://github.com/UGS-GIO/ugs-warehouse/issues/656)) ([2e28aca](https://github.com/UGS-GIO/ugs-warehouse/commit/2e28aca128b073078a20aa89405dafaa6235e10b))
+* **deps:** build the ImageServer from cloud-native-geoservices v0.6.1 with a one-day CDN cache ([#652](https://github.com/UGS-GIO/ugs-warehouse/issues/652)) ([036eed3](https://github.com/UGS-GIO/ugs-warehouse/commit/036eed30e0dfc6ed00d3b1b62dcf047869c5a07f))
+
+## [1.15.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.14.1...v1.15.0) (2026-10-24)
+
+
+### Features
+
+* **infra:** deploy the ArcGIS ImageServer from cloud-native-geoservices v0.6.0 ([#648](https://github.com/UGS-GIO/ugs-warehouse/issues/648)) ([0a39c0f](https://github.com/UGS-GIO/ugs-warehouse/commit/0a39c0fedbb241b833cb5a9f1db8e375016ddfd4))
+
+
+### Bug Fixes
+
+* **deps:** build the FeatureServer from cloud-native-geoservices v0.5.0 ([#646](https://github.com/UGS-GIO/ugs-warehouse/issues/646)) ([92e1ddb](https://github.com/UGS-GIO/ugs-warehouse/commit/92e1ddb676737694799a015a3e5d859b5bf26fe7))
+
+## [1.14.1](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.14.0...v1.14.1) (2026-10-24)
+
+
+### Bug Fixes
+
+* **deps:** build the FeatureServer from cloud-native-geoservices v0.4.2 ([#643](https://github.com/UGS-GIO/ugs-warehouse/issues/643)) ([7c7d286](https://github.com/UGS-GIO/ugs-warehouse/commit/7c7d2860bfbd4180eb12acc1dd55c7e764017b31))
+
+## [1.14.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.13.0...v1.14.0) (2026-10-24)
+
+
+### Features
+
+* **infra:** rate-limit FeatureServer cache misses and size it from the load tests ([#635](https://github.com/UGS-GIO/ugs-warehouse/issues/635)) ([6cd5e59](https://github.com/UGS-GIO/ugs-warehouse/commit/6cd5e59300def7218b92b30499abd3b8942d15d9))
+
+
+### Bug Fixes
+
+* **deps:** build the FeatureServer from cloud-native-geoservices v0.4.0 ([#641](https://github.com/UGS-GIO/ugs-warehouse/issues/641)) ([dd212b1](https://github.com/UGS-GIO/ugs-warehouse/commit/dd212b1080a98c00d56c545205fde3455e8614a0))
+* **deps:** build the FeatureServer from geoparquet-featureserver v0.3.0 ([#639](https://github.com/UGS-GIO/ugs-warehouse/issues/639)) ([0af8b55](https://github.com/UGS-GIO/ugs-warehouse/commit/0af8b55c70737c55d015f967a9274caf86d41bab))
+
+## [1.13.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.12.0...v1.13.0) (2026-10-23)
+
+
+### Features
+
+* **infra:** serve the FeatureServer at api.geology.utah.gov through the CDN ([#633](https://github.com/UGS-GIO/ugs-warehouse/issues/633)) ([2f493a0](https://github.com/UGS-GIO/ugs-warehouse/commit/2f493a07305a43ba60551cf726d244f0f393b819))
+
+## [1.12.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.11.3...v1.12.0) (2026-10-22)
+
+
+### Features
+
+* **ingest:** write a gzipped GeoJSON copy of small vector layers ([#630](https://github.com/UGS-GIO/ugs-warehouse/issues/630)) ([6dd378f](https://github.com/UGS-GIO/ugs-warehouse/commit/6dd378f5adf4552d6f20afb8ce9566967ddb79af))
+* **pubs:** publications as STAC collections with layer, table and plate items, PMTiles and related tables [ALL-6049] ([#571](https://github.com/UGS-GIO/ugs-warehouse/issues/571)) ([6e48c9a](https://github.com/UGS-GIO/ugs-warehouse/commit/6e48c9a0b5ceb70bcd56602dca70af238bab130f))
+
+
+### Bug Fixes
+
+* **ingest:** keep overview files until the published catalog stops listing them ([#627](https://github.com/UGS-GIO/ugs-warehouse/issues/627)) ([1dda75e](https://github.com/UGS-GIO/ugs-warehouse/commit/1dda75eda3af43a5bd521d67db9164969135d5e5))
+
+## [1.11.3](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.11.2...v1.11.3) (2026-10-19)
+
+
+### Performance Improvements
+
+* **archive:** write overviews by vertex count instead of geometry bytes ([#619](https://github.com/UGS-GIO/ugs-warehouse/issues/619)) ([1e0a42f](https://github.com/UGS-GIO/ugs-warehouse/commit/1e0a42fc45d4bb46aafcebf5c1bc496992fbe9cd))
+
+## [1.11.2](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.11.1...v1.11.2) (2026-10-19)
+
+
+### Performance Improvements
+
+* **pubs:** write publication GeoParquet with a page index and small pages ([#610](https://github.com/UGS-GIO/ugs-warehouse/issues/610)) ([daf954a](https://github.com/UGS-GIO/ugs-warehouse/commit/daf954a7eab8b16abe6017c8bb9babcaf0c5e752))
+
+## [1.11.1](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.11.0...v1.11.1) (2026-10-19)
+
+
+### Bug Fixes
+
+* **ingest:** fold the archive writer settings into the fingerprint so a layout change rebuilds ([#608](https://github.com/UGS-GIO/ugs-warehouse/issues/608)) ([c5a7714](https://github.com/UGS-GIO/ugs-warehouse/commit/c5a77144be782ea4f1f221593d177a42ee52f19a))
+
+## [1.11.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.10.0...v1.11.0) (2026-10-19)
+
+
+### Features
+
+* **archive:** write overview levels per drawing scale for heavy vector layers ([#603](https://github.com/UGS-GIO/ugs-warehouse/issues/603)) ([7768e9b](https://github.com/UGS-GIO/ugs-warehouse/commit/7768e9b7bcffdf967f925e55459117c00be51845))
+
+
+### Bug Fixes
+
+* **ci:** drop the unused _REGION substitution from the preview cleanup ([#600](https://github.com/UGS-GIO/ugs-warehouse/issues/600)) ([15c527f](https://github.com/UGS-GIO/ugs-warehouse/commit/15c527f0be0dea4260714327333024d01b033b5b))
+
+
+### Performance Improvements
+
+* **archive:** cap data pages at 1024 rows so bbox page-index pruning is sharp ([#602](https://github.com/UGS-GIO/ugs-warehouse/issues/602)) ([5f2b788](https://github.com/UGS-GIO/ugs-warehouse/commit/5f2b7880c40ec42f16677c475cecdaf4937668db))
+
+## [1.10.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.9.0...v1.10.0) (2026-10-18)
+
+
+### Features
+
+* **infra:** manage the FeatureServer's Cloud Run settings in OpenTofu ([#596](https://github.com/UGS-GIO/ugs-warehouse/issues/596)) ([00976b5](https://github.com/UGS-GIO/ugs-warehouse/commit/00976b533ed6a8763a7f877b2f7ca9b13f78a6d6))
+
+
+### Bug Fixes
+
+* **geoservices:** exact spatial counts, distinct over every row, honoured spatialRel, faster spatial reads ([#594](https://github.com/UGS-GIO/ugs-warehouse/issues/594)) ([db0ea13](https://github.com/UGS-GIO/ugs-warehouse/commit/db0ea13727a4e04eca889843e75bcb93700af525))
+* **geoservices:** pass a style's maxScale through to the layer ([#592](https://github.com/UGS-GIO/ugs-warehouse/issues/592)) ([20b0ec6](https://github.com/UGS-GIO/ugs-warehouse/commit/20b0ec6f5fcff46ad81a33c675cb95ce0b35b3db))
+
+## [1.9.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.8.0...v1.9.0) (2026-10-17)
+
+
+### Features
+
+* **viewer:** replace the tiles service with ArcGIS FeatureServer links ([#584](https://github.com/UGS-GIO/ugs-warehouse/issues/584)) ([485c36b](https://github.com/UGS-GIO/ugs-warehouse/commit/485c36be1dff11bb36685124bbbb69019aa798db))
+
+
+### Bug Fixes
+
+* **featureserv:** keep a sandbox refresh from replacing prod's layer list ([#585](https://github.com/UGS-GIO/ugs-warehouse/issues/585)) ([b5cb725](https://github.com/UGS-GIO/ugs-warehouse/commit/b5cb725a3d7da9b59dce2aab1cf5c15a6f8b5c60))
+* **stac:** keep the overview tolerance in items.json so the FeatureServer reads overviews ([#588](https://github.com/UGS-GIO/ugs-warehouse/issues/588)) ([748bf65](https://github.com/UGS-GIO/ugs-warehouse/commit/748bf65688b6500976bb4c8864f38a4ff8438b0b))
+
+## [1.8.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.7.0...v1.8.0) (2026-10-16)
+
+
+### Features
+
+* **geoservices:** serve each topic as an ArcGIS FeatureServer, in Go ([#581](https://github.com/UGS-GIO/ugs-warehouse/issues/581)) ([f69c4e9](https://github.com/UGS-GIO/ugs-warehouse/commit/f69c4e9b4eb9d80731777366436bdba510e2c169))
+
+
+### Performance Improvements
+
+* **archive:** write a page index and an overview so bbox reads fetch only their pages ([#580](https://github.com/UGS-GIO/ugs-warehouse/issues/580)) ([e36de88](https://github.com/UGS-GIO/ugs-warehouse/commit/e36de886b1c398a2d0a016cf518b897fd642ca10))
+
+## [1.7.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.6.0...v1.7.0) (2026-10-13)
+
+
+### Features
+
+* **stac:** publish each serving-topic layer as its own collection beside its item ([#564](https://github.com/UGS-GIO/ugs-warehouse/issues/564)) ([053b382](https://github.com/UGS-GIO/ugs-warehouse/commit/053b38211db5790f3f7d23149366f40c6bc15ce6))
+
 ## [1.6.0](https://github.com/UGS-GIO/ugs-warehouse/compare/v1.5.0...v1.6.0) (2026-10-12)
 
 

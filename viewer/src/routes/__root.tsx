@@ -11,7 +11,7 @@ import { AppLayout } from "@/app";
 
 // The index signature is the passthrough contract, and it is what lets `useSearch` stay typed
 // without a cast: the four known keys are narrowed, everything else survives as unknown.
-export type ViewerSearch = {
+type ViewerSearch = {
   c?: string;
   i?: string;
   l?: string;
@@ -19,6 +19,8 @@ export type ViewerSearch = {
   sheet?: string;
   terrain?: true;
   cube?: string;
+  op?: string;
+  hide?: string;
   [key: string]: unknown;
 };
 
@@ -47,6 +49,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     s: str(s.s),
     sheet: str(s.sheet),
     cube: str(s.cube),
+    op: str(s.op),
+    hide: str(s.hide),
     terrain: s.terrain === true || s.terrain === "true" ? true : undefined,
   }),
 });

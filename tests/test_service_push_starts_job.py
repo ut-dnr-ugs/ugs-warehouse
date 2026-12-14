@@ -56,7 +56,7 @@ def test_a_failure_to_start_still_acks(client, monkeypatch):
 
 def test_unsupported_schema_never_starts_a_job(client, monkeypatch):
     monkeypatch.setattr(svc, "_start_ingest_job", lambda fqn: pytest.fail("should not start a job"))
-    r = client.post("/", json=_envelope("gwportal", "gwportal_wells_current"))
+    r = client.post("/", json=_envelope("public", "gwportal_wells_current"))
     assert r.status_code == 200
     assert r.json()["status"] == "skipped"
 
