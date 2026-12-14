@@ -1,53 +1,28 @@
-"""Pub metadata source — live MySQL when configured, vendored CSV snapshot otherwise.
+"""Pub metadata source — the live publications database, MySQL or Postgres.
 
-`pubsdb` / `pubsattacheddata` are MySQL tables; in prod the catalog reads them live. The
-CSVs packaged under `pubs/data/` are a self-contained snapshot fallback so the pipeline
-works with no DB access. Ported from ugs-geolmap-cog-poc/catalog/pubs_source.py.
+`PUBS_DB_URL` is required: a MySQL URL (mysql://user:pass@host:3306/dbname), or a Postgres DSN
+read through DuckDB's postgres extension. Prod points it at the publications feed on Cloud SQL
+(cloudbuild.yaml). There is no file fallback: a stale snapshot published silently is worse than a
+run that stops.
 
-Precedence:
-  1. MySQL          if PUBS_DB_URL is set   (mysql://user:pass@host:3306/dbname — env/secret only)
-  2. PUBS_REPO CSVs if PUBS_REPO is set     (the ugs-publications export dir)
-  3. vendored CSVs  packaged in `pubs/data/` (default, self-contained)
-
-PUBS_DB_URL must come from env/secret — never commit credentials. Point it at a Cloud SQL
-socket / proxy in prod (or wire the cloud-sql-python-connector later).
+PUBS_DB_URL must come from env/secret — never commit credentials.
 """
 from __future__ import annotations
 
-import csv
 import os
 
-DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-PUBS_DB_URL = os.environ.get("PUBS_DB_URL")
-PUBS_TABLE = os.environ.get("PUBS_TABLE", "pubsdb")
-ATT_TABLE = os.environ.get("PUBS_ATT_TABLE", "pubsattacheddata")
+
+def _db_url() -> str:
+    """PUBS_DB_URL, read at call time; a run without it stops."""
+    url = os.environ.get("PUBS_DB_URL")
+    if not url:
+        raise RuntimeError("PUBS_DB_URL is not set: point it at the publications database")
+    return url
 
 
 def _is_postgres() -> bool:
-    if not PUBS_DB_URL:
-        return False
-    return PUBS_DB_URL.startswith(("postgres://", "postgresql://")) or "host=" in PUBS_DB_URL
-
-
-def inject_pg_password(dsn: str) -> str:
-    """Fold the PGPASSWORD env var into a Postgres DSN when it isn't already embedded (and isn't a
-    local socket). Shared by the pubs source reader + the units PMTiles builder."""
-    password = os.environ.get("PGPASSWORD")
-    if not (password and "password=" not in dsn
-            and not any(f"@{host}" in dsn for host in ("localhost", "127.0.0.1"))):
-        return dsn
-    if not dsn.startswith(("postgres://", "postgresql://")):
-        return f"{dsn} password={password}"
-    if "@" not in dsn:
-        return f"{dsn} password={password}"
-    from urllib.parse import urlparse, urlunparse
-    u = urlparse(dsn)
-    if u.password:
-        return dsn
-    netloc = f"{u.username}:{password}@{u.hostname}"
-    if u.port:
-        netloc += f":{u.port}"
-    return urlunparse((u.scheme, netloc, u.path, u.params, u.query, u.fragment))
+    url = _db_url()
+    return url.startswith(("postgres://", "postgresql://")) or "host=" in url
 
 
 def _from_postgres(table: str) -> list[dict]:
@@ -62,7 +37,7 @@ def _from_postgres(table: str) -> list[dict]:
     con = duckdb.connect()
     try:
         con.execute("INSTALL postgres; LOAD postgres;")
-        dsn = inject_pg_password(PUBS_DB_URL)
+        dsn = _db_url().replace("'", "''")
         con.execute(f"ATTACH '{dsn}' AS pg_pubs (TYPE POSTGRES, READ_ONLY)")
 
         if "." in table:
@@ -94,7 +69,7 @@ def _from_mysql(table: str) -> list[dict]:
     from urllib.parse import urlparse
 
     import pymysql
-    u = urlparse(PUBS_DB_URL)
+    u = urlparse(_db_url())
     con = pymysql.connect(host=u.hostname, port=u.port or 3306, user=u.username,
                           password=u.password, database=u.path.lstrip("/"),
                           charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
@@ -108,35 +83,21 @@ def _from_mysql(table: str) -> list[dict]:
         con.close()
 
 
-def _from_csv(base: str) -> list[dict]:
-    repo = os.environ.get("PUBS_REPO")
-    candidates = []
-    if repo:
-        candidates += [os.path.join(repo, f"{base}7May26.csv"), os.path.join(repo, f"{base}.csv")]
-    candidates.append(os.path.join(DATA, f"{base}.csv"))  # vendored, packaged
-    path = next((p for p in candidates if os.path.exists(p)), None)
-    if not path:
-        raise FileNotFoundError(f"no source for {base}: tried {candidates}")
-    with open(path, encoding="utf-8", errors="replace") as f:
-        return list(csv.DictReader(f))
-
-
 def read_pubs() -> list[dict]:
     if _is_postgres():
-        table = os.environ.get("PUBS_TABLE", "pubs.ugspubsdraft2")
-        return _from_postgres(table)
-    return _from_mysql(PUBS_TABLE) if PUBS_DB_URL else _from_csv("pubsdb")
+        return _from_postgres(os.environ.get("PUBS_TABLE", "pubs.ugspubsdraft2"))
+    return _from_mysql(os.environ.get("PUBS_TABLE", "pubsdb"))
 
 
 def read_attachments() -> list[dict]:
     if _is_postgres():
-        table = os.environ.get("PUBS_ATT_TABLE", "pubs.attached_data")
-        return _from_postgres(table)
-    return _from_mysql(ATT_TABLE) if PUBS_DB_URL else _from_csv("pubsattacheddata")
+        return _from_postgres(os.environ.get("PUBS_ATT_TABLE", "pubs.attached_data"))
+    return _from_mysql(os.environ.get("PUBS_ATT_TABLE", "pubsattacheddata"))
 
 
 def source_name() -> str:
+    if not os.environ.get("PUBS_DB_URL"):
+        return "none (PUBS_DB_URL is not set)"
     if _is_postgres():
-        table = os.environ.get("PUBS_TABLE", "pubs.ugspubsdraft2")
-        return f"PostgreSQL:{table}"
-    return f"MySQL:{PUBS_TABLE}" if PUBS_DB_URL else "CSV (PUBS_REPO or vendored pubs/data/)"
+        return f"PostgreSQL:{os.environ.get('PUBS_TABLE', 'pubs.ugspubsdraft2')}"
+    return f"MySQL:{os.environ.get('PUBS_TABLE', 'pubsdb')}"

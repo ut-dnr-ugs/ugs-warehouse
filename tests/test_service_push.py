@@ -40,7 +40,7 @@ def test_non_string_layer_acks():
 
 
 def test_unsupported_schema_still_acks():
-    r = _push({"schema": "gwportal", "topic": "gw_wells_current"})
+    r = _push({"schema": "public", "topic": "gw_wells_current"})
     assert r.status_code == 200
     assert r.json()["status"] == "skipped"
 

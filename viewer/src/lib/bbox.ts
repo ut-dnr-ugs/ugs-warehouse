@@ -3,6 +3,13 @@
 
 export type Bbox = readonly [number, number, number, number];
 
+/** A STAC bbox as [w, s, e, n]: 2D as is, 3D [w, s, zmin, e, n, zmax] without its heights. */
+export function to2d(b: readonly number[] | undefined): [number, number, number, number] | undefined {
+  if (b?.length === 4) return [b[0], b[1], b[2], b[3]];
+  if (b?.length === 6) return [b[0], b[1], b[3], b[4]];
+  return undefined;
+}
+
 /** Whether two boxes share any area (touching edges count). */
 export const overlaps = (a: Bbox, b: Bbox): boolean =>
   a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
@@ -11,13 +18,11 @@ export const overlaps = (a: Bbox, b: Bbox): boolean =>
 export const contains = (b: Bbox, lon: number, lat: number): boolean =>
   b[0] <= lon && lon <= b[2] && b[1] <= lat && lat <= b[3];
 
-/** The first four numbers of `v` as a box (a URL param, a STAC bbox), or undefined. */
-export function toBbox(v: unknown): [number, number, number, number] | undefined {
-  if (!Array.isArray(v) || v.length < 4) return undefined;
-  const [w, s, e, n] = v;
-  return [w, s, e, n].every(Number.isFinite) ? [w, s, e, n] : undefined;
+/** The box around every box given, or undefined for none. */
+export function union(boxes: readonly (readonly number[])[]): [number, number, number, number] | undefined {
+  const u: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const b of boxes) {
+    u[0] = Math.min(u[0], b[0]); u[1] = Math.min(u[1], b[1]); u[2] = Math.max(u[2], b[2]); u[3] = Math.max(u[3], b[3]);
+  }
+  return Number.isFinite(u[0]) ? u : undefined;
 }
-
-/** A [w,s,e,n] box as a closed rectangle ring (GeoJSON Polygon coordinates). */
-export const bboxRing = (b: readonly number[]): GeoJSON.Position[][] =>
-  [[[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]], [b[0], b[1]]]];
