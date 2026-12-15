@@ -275,13 +275,19 @@ def _merge_class(item_id: str) -> str | None:
 
 def _merge(con: duckdb.DuckDBPyConnection, table: str, tolerance: float, by: str) -> None:
     """Replace `table`'s features of one class in each block with one shape, which keeps the
-    attributes of the largest."""
+    attributes of the largest.
+
+    `table` has already been through `ST_Simplify` (`_overview_table`), which does not preserve
+    topology and can make a self-intersecting ring out of a valid one. `ST_Union_Agg` raises on
+    that, so the union's input is made valid here too, the same way `_made_valid()` already does
+    for the geometry going into simplify."""
     b = tolerance * MERGE_BLOCK_PX
     cls = ', "' + by.replace('"', '""') + '"' if by else ""
     con.execute(
         f"CREATE OR REPLACE TEMP TABLE {table}_merged AS SELECT arg_max(feature_id, "
         f"ST_XMax(geom) - ST_XMin(geom) + ST_YMax(geom) - ST_YMin(geom)) AS feature_id, "
-        f"ST_Union_Agg(geom) AS _merged FROM {table} "
+        f"ST_Union_Agg(ST_CollectionExtract(ST_MakeValid(geom), ST_Dimension(geom) + 1)) "
+        f"AS _merged FROM {table} "
         f"GROUP BY floor(ST_XMin(geom) / {b}), floor(ST_YMin(geom) / {b}){cls}")
     con.execute(
         f"CREATE TEMP TABLE {table}_out AS SELECT * EXCLUDE (_merged) REPLACE (_merged AS geom) "

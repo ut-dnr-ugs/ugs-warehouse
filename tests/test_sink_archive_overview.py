@@ -234,6 +234,27 @@ def test_invalid_polygons_still_get_every_level(uploads, monkeypatch):
         assert {k for (k,) in kinds} <= {"POLYGON", "MULTIPOLYGON"}, kinds
 
 
+def test_merge_tolerates_geometry_simplify_makes_invalid():
+    """`_merge()` runs after `ST_Simplify`, which does not preserve topology and can turn a valid
+    ring self-intersecting, something `_made_valid()` (which only validates the source, before
+    simplification) does not catch. The union must repair that rather than raise
+    `TopologyException`, the same way `_made_valid()` already repairs the source."""
+    con = duckdb.connect()
+    con.execute("INSTALL spatial; LOAD spatial;")
+    # Five self-intersecting "bow-tie" rings, confirmed to make ST_Union_Agg raise
+    # ("TopologyException: side location conflict") when fed in unvalidated.
+    con.execute(
+        "CREATE TABLE t AS SELECT i + 1 AS feature_id, 'w' AS name, ST_GeomFromText("
+        "'POLYGON((' || i || ' 0, ' || (i + 1) || ' 1, ' || (i + 1) || ' 0, ' "
+        "|| i || ' 1, ' || i || ' 0))') AS geom FROM range(5) r(i)")
+    assert con.execute("SELECT count(*) FROM t WHERE NOT ST_IsValid(geom)").fetchone()[0] == 5
+    sink_archive._merge(con, "t", 1.0, "")  # one merge block: MERGE_BLOCK_PX=32 * tolerance=1.0
+    kind, valid = con.execute(
+        "SELECT ST_GeometryType(geom)::VARCHAR, ST_IsValid(geom) FROM t").fetchone()
+    assert valid is True
+    assert kind in ("POLYGON", "MULTIPOLYGON")
+
+
 def test_the_repairs_are_dropped_after_the_levels(uploads):
     """Cloud Run's /tmp is RAM: nothing of the repair outlives write_overviews."""
     con = _con(INVALID)
