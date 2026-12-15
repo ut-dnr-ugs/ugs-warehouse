@@ -122,7 +122,7 @@ describe("item preview click", () => {
     await act(async () => {
       render(<QueryClientProvider client={qc}>
         <PreviewMap spec={spec as never} slotEl={null} focus={null} onFeatureClick={() => {}} renders={{}} sel="" onSel={() => {}}
-          onIdentify={(r) => got.push(r)} />
+          onIdentify={(r) => got.push(r)} mapRef={{ current: null }} />
       </QueryClientProvider>);
     });
     return got;

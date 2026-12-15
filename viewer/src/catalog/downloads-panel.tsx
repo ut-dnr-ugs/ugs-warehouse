@@ -14,7 +14,7 @@ import { Panel } from "./panel";
 import { exportFindings, type Finding, findingsHeading } from "./export-findings";
 import { isSpatialData } from "./item-view";
 import { to2d, toBbox } from "@/lib/bbox";
-import { usePreviewBounds } from "@/map/preview-map";
+import { useReadViewBounds } from "@/map/preview-map";
 import { qk } from "@/query-keys";
 
 const EPSG_ITEMS = [
@@ -46,9 +46,14 @@ function CommitNumber({ value, onCommit, valid, ...rest }: {
     if (el.value.trim() !== "" && Number.isFinite(v) && valid(v)) { if (v !== value) onCommit(v); }
     else el.value = String(value);
   };
+  // A new value from outside (reset, map view, back/forward, a reordered edge) replaces the text in
+  // place: remounting would drop focus. `data-v` is the last value applied, so typing survives
+  // unrelated renders.
+  const sync = (el: HTMLInputElement | null) => {
+    if (el && el.dataset.v !== String(value)) { el.value = String(value); el.dataset.v = String(value); }
+  };
   return (
-    // Keyed on the value, so a change from outside (reset, map view, back/forward) replaces the text.
-    <input key={value} type="number" defaultValue={value} {...rest}
+    <input ref={sync} type="number" defaultValue={value} {...rest}
       onBlur={(e) => commit(e.currentTarget)}
       onKeyDown={(e) => { if (e.key === "Enter") commit(e.currentTarget); }} />
   );
@@ -70,7 +75,7 @@ export function DownloadsPanel({ item }: { item: StacDoc }) {
   // Only the moment between picking "Other" and typing a code is not in the URL.
   const [pickedOther, setPickedOther] = useState(false);
   const customEpsg = pickedOther || !PRESET_EPSG.has(epsg);
-  const viewBounds = usePreviewBounds();
+  const readViewBounds = useReadViewBounds();
   const queryClient = useQueryClient();
 
   // The export outlives this component: the panel is keyed per item, so switching items remounts
@@ -207,7 +212,8 @@ export function DownloadsPanel({ item }: { item: StacDoc }) {
                       className="w-24 rounded border border-input bg-card px-1.5 py-0.5 text-foreground" />
                   </label>
                 ))}
-                <button type="button" disabled={!viewBounds} onClick={() => viewBounds && setExport({ clip: viewBounds })}
+                <button type="button" disabled={!readViewBounds}
+                  onClick={() => { const b = readViewBounds?.(); if (b) setExport({ clip: b }); }}
                   className="text-primary disabled:text-muted-foreground">Use map view</button>
                 <button type="button" onClick={() => setExport({ clip: fullBbox })} className="text-primary">reset</button>
               </div>

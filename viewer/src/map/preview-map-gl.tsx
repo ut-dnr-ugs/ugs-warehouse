@@ -54,7 +54,7 @@ async function loadSpriteImages(map: maplibregl.Map, base: string): Promise<void
 }
 
 // ---- the single persistent map, portaled into the active slot (or a hidden keep-alive holder) ----
-export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMismatch, renders, sel, onSel, onFeatureSelect, onClearSelection, onIdentify, onBoundsChange }: {
+export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMismatch, renders, sel, onSel, onFeatureSelect, onClearSelection, onIdentify, mapRef }: {
   spec: PreviewSpec; slotEl: HTMLElement | null;
   focus: FocusSel | null; onFeatureClick: (id: number, props?: Record<string, unknown>) => void;
   onMismatch?: () => void;
@@ -62,17 +62,10 @@ export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMism
   onFeatureSelect?: (props: Record<string, unknown>, fid: number | null, bbox?: FocusSel["bbox"]) => void;
   onClearSelection?: () => void;
   onIdentify?: (r: IdentifyResult | null) => void;
-  onBoundsChange?: (b: [number, number, number, number]) => void;
+  mapRef: React.RefObject<MapRef | null>;   // owned by the provider, which reads the view from it
 }) {
-  const mapRef = useRef<MapRef>(null);
   // The Export panel's clip, drawn so the user sees the area the export keeps.
   const clip = useSearch({ from: "__root__", select: (s) => s.clip });
-  // Four decimals is about 10 m, plenty for a clip, and keeps the URL short.
-  const reportBounds = () => {
-    const b = mapRef.current?.getMap().getBounds();
-    const r = (n: number) => Math.round(n * 1e4) / 1e4;
-    if (b) onBoundsChange?.([r(b.getWest()), r(b.getSouth()), r(b.getEast()), r(b.getNorth())]);
-  };
   // The map is portaled into ONE stable, detached container that NEVER changes identity, so the
   // <MapGL> subtree (and its WebGL context) is created once and never torn down. We then move that
   // container element between the active slot and a hidden parking holder with plain appendChild —
@@ -112,7 +105,7 @@ export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMism
     let live = true;
     loadSpriteImages(map, sprite).then(() => { if (live) setSpriteReady(true); }).catch(() => { if (live) setSpriteReady(true); });
     return () => { live = false; };
-  }, [sprite, mapLoaded]);
+  }, [sprite, mapLoaded, mapRef]);
 
   // Register the cog:// protocol lazily the first time a COG spec appears.
   useEffect(() => {
@@ -146,7 +139,7 @@ export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMism
     }
     const b = boundsOf(spec.item);
     if (b) map.fitBounds(b, { padding: 16, duration: 0 });
-  }, [fitKey, mapLoaded, spec, showDem]);
+  }, [fitKey, mapLoaded, spec, showDem, mapRef]);
 
   // Fly to a picked feature (table row click, or Zoom to on the feature card). Keyed on focus.key so re-picking the same row re-flies.
   const fb = focus?.bbox;
@@ -165,7 +158,7 @@ export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMism
     if (dest && container.parentNode !== dest) dest.appendChild(container);
     const t = setTimeout(() => mapRef.current?.getMap()?.resize(), 0);
     return () => clearTimeout(t);
-  }, [slotEl, container]);
+  }, [slotEl, container, mapRef]);
 
   // ---- derived vector render data ----
   const layers = isVector ? (sprite && !spriteReady ? [] : (styleLayers ?? NEUTRAL_LAYERS)) : [];
@@ -266,8 +259,7 @@ export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMism
           // The page scrolls past the map; zooming takes Ctrl/⌘ + scroll, or two fingers on a phone.
           cooperativeGestures
           mapLib={maplibregl}
-          onLoad={() => { setMapLoaded(true); reportBounds(); }}
-          onMoveEnd={reportBounds}
+          onLoad={() => setMapLoaded(true)}
           initialViewState={{ longitude: -111.7, latitude: 39.3, zoom: 6 }}
           mapStyle={LIGHT_BASEMAP}
           interactiveLayerIds={isVector ? layerIds : undefined}

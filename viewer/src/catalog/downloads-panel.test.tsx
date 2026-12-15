@@ -65,7 +65,7 @@ vi.mock("@tanstack/react-router", async () => {
   };
 });
 const MAP_VIEW = [-112.1, 40.5, -111.7, 40.9];
-vi.mock("@/map/preview-map", () => ({ usePreviewBounds: () => MAP_VIEW }));
+vi.mock("@/map/preview-map", () => ({ useReadViewBounds: () => () => MAP_VIEW }));
 
 const HREF = "https://cdn.example/x.parquet";
 const item: StacDoc = {
@@ -378,6 +378,18 @@ describe("DownloadsPanel", () => {
     await userEvent.clear(code);
     await userEvent.type(code, "6350{Enter}");
     expect(router.get()).toMatchObject({ crs: 6350, clip: [-112, 40, -111, 41] });
+  });
+
+  it("keeps focus in a clip edge after Enter, and takes the reordered value", async () => {
+    show();
+    await userEvent.click(screen.getByText("Projection & area"));
+    await userEvent.click(screen.getByLabelText(/Clip to an area/));
+    const west = screen.getByLabelText("W");
+    await userEvent.clear(west);
+    await userEvent.type(west, "-100{Enter}");
+    expect(document.activeElement).toBe(west);
+    expect(west).toHaveProperty("value", "-109");
+    expect(screen.getByLabelText("E")).toHaveProperty("value", "-100");
   });
 
   it("reads the CRS from the URL", async () => {
