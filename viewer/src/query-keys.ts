@@ -48,7 +48,7 @@ export const qk = {
 
   // Search
   articleSearch: (url: string, q: string) => ["article-search", url, q] as const,
-  pubFts: (q: string) => ["pub-fts", q] as const,
+  pubFts: (q: string, filterKey: string | null) => ["pub-fts", q, filterKey] as const,
   placeSuggest: (text: string) => ["place-suggest", text] as const,
 
   // Review deploy

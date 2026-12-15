@@ -35,10 +35,12 @@ function textCols(c: Conn) {
 
 /** BM25 full-text search over every publication's whole-document text, with the shared query grammar:
  *  bare/phrase words rank via match_bm25; phrases, -exclusions, and series/id/title fields become SQL
- *  predicates. A field/exclude-only query (no words to score) falls back to a flat filtered scan. */
-export async function searchPubs(q: string): Promise<PubHit[]> {
+ *  predicates. A field/exclude-only query (no words to score) falls back to a flat filtered scan.
+ *  `ids` (upper case) limits the search to those pubs before the LIMIT, so filters never empty it. */
+export async function searchPubs(q: string, ids?: string[] | null): Promise<PubHit[]> {
   const query = parseQuery(q);
   const terms = bm25Terms(query);
+  if (ids?.length === 0) return [];
   const c = await conn();
   const extra = bm25Where(query, await textCols(c));
   if (!terms && !extra.length) return [];
@@ -50,12 +52,24 @@ export async function searchPubs(q: string): Promise<PubHit[]> {
     where.push(`${scoreExpr} IS NOT NULL`);
   }
   where.push(...extra);
+  // duckdb-wasm cannot bind a list, so the ids go in as one string that DuckDB splits. IN over a
+  // subquery plans as a hash semi-join.
+  if (ids) where.push("upper(d.id) IN (SELECT unnest(string_split(?, chr(31))))");
   const sql = `SELECT d.id, d.title, d.series, d.pdf, ${scoreExpr} AS score FROM docs d`
     + (where.length ? ` WHERE ${where.join(" AND ")}` : "")
     + ` ORDER BY score DESC LIMIT 50`;
-  const res = await c.query(sql);
+  const res = ids ? await queryIds(c, sql, ids) : await c.query(sql);
   return res.toArray().map((r: Record<string, unknown>) => ({
     id: String(r.id), title: String(r.title ?? r.id), series: String(r.series ?? ""),
     pdf: r.pdf ? String(r.pdf) : undefined, score: Number(r.score),
   }));
+}
+
+async function queryIds(c: Conn, sql: string, ids: string[]) {
+  const stmt = await c.prepare(sql);
+  try {
+    return await stmt.query(ids.join("\x1f"));
+  } finally {
+    await stmt.close().catch(() => {});
+  }
 }
