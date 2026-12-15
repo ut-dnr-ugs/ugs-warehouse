@@ -377,3 +377,99 @@ def test_rows_per_group_targets_archive_bytes():
     assert "postgres_query" in con.sql and con.params[1].endswith(f"LIMIT {related._SAMPLE_ROWS}")
     assert related._rows_per_group(_WidthCon(None), "s", "t") == sink_archive.ROW_GROUP_MAX
     assert related._rows_per_group(_WidthCon(10**9), "s", "t") == sink_archive.ROW_GROUP_MIN
+
+
+_GW_REL = {"sourceColumn": "monitoring_locationid", "targetDomainTopic": "gw_wells",
+           "targetColumn": "monitoring_locationid"}
+_GW_TYPES = {"monitoring_locationid": "VARCHAR", "readingdate": "TIMESTAMP", "objectid": "INTEGER",
+             "measureddtw": "DECIMAL(38,8)", "temperature": "DOUBLE", "note": "VARCHAR"}
+
+
+def test_summary_select_means_measures_per_parent_day():
+    sql = related._summary_select("gw", "gw_reading_current", ["monitoring_locationid"], "readingdate",
+                                  ["measureddtw"], frozenset({"monitoring_locationid"}))
+    assert sql == (
+        'SELECT "monitoring_locationid", date_trunc(\'day\', "readingdate")::date AS "readingdate", '
+        'avg("measureddtw")::double precision AS "measureddtw", count(*)::int AS n_records '
+        'FROM "gw"."gw_reading_current" WHERE "readingdate" IS NOT NULL '
+        'GROUP BY "monitoring_locationid", date_trunc(\'day\', "readingdate")::date '
+        'ORDER BY "monitoring_locationid" COLLATE "C", date_trunc(\'day\', "readingdate")::date')
+
+
+class _SummaryCon:
+    """Records the COPY and answers the size check with (days, records)."""
+    def __init__(self, days, records):
+        self.sql, self.answer = [], (days, records)
+
+    def execute(self, sql, *a):
+        self.sql.append(sql)
+        return self
+
+    def fetchone(self):
+        return self.answer
+
+
+def _summary(monkeypatch, types, con, bs=None):
+    monkeypatch.setattr(related, "_layout", lambda c, s, t, r, b: (
+        types, [c for c in related._sort_columns(r, b) if c in types],
+        frozenset(c for c in related._sort_columns(r, b) if types.get(c) == "VARCHAR")))
+    uploads = []
+    monkeypatch.setattr(related.gcs, "upload", lambda local, path, **k: uploads.append(path) or {})
+    monkeypatch.setattr(related.stac, "file_fields", lambda meta: {})
+    bs = bs or {"monitoring_locationid": {"type": "TEXT"}, "readingdate": {"type": "TIMESTAMP"}}
+    asset = related._materialize_summary(con, "gw_reading", "gw", "Readings", _GW_REL, bs, "gw_wells")
+    return asset, uploads
+
+
+def test_materialize_summary_writes_daily_means(monkeypatch):
+    con = _SummaryCon(days=100, records=2400)
+    asset, uploads = _summary(monkeypatch, _GW_TYPES, con)
+    assert uploads == [f"{config.ARCHIVE_PREFIX}/gw_wells/related/gw_reading_daily.parquet"]
+    copy = next(s for s in con.sql if s.startswith("COPY"))
+    # Decimal and double columns are measures; integer ids and text are not.
+    assert 'avg("measureddtw")' in copy and 'avg("temperature")' in copy
+    assert "objectid" not in copy and "note" not in copy
+    assert asset["roles"] == ["data", "related"]
+    assert asset["ugs:summary"] == {"of": "gw_reading", "period": "P1D", "method": "mean",
+                                    "count_column": "n_records"}
+    assert asset["ugs:foreign_keys"][0]["fields"] == ["monitoring_locationid"]
+    assert [c["name"] for c in asset["table:columns"]] == [
+        "monitoring_locationid", "readingdate", "measureddtw", "temperature", "n_records"]
+
+
+def test_materialize_summary_skips_when_it_would_not_shrink(monkeypatch):
+    asset, uploads = _summary(monkeypatch, _GW_TYPES, _SummaryCon(days=100, records=150))
+    assert asset is None and uploads == []
+
+
+def test_materialize_summary_skips_daily_or_unmeasured_children(monkeypatch):
+    dated = {**_GW_TYPES, "readingdate": "DATE"}
+    assert _summary(monkeypatch, dated, _SummaryCon(1, 99))[0] is None
+    no_measures = {"monitoring_locationid": "VARCHAR", "readingdate": "TIMESTAMP", "objectid": "INTEGER"}
+    assert _summary(monkeypatch, no_measures, _SummaryCon(1, 99))[0] is None
+    no_time = {"monitoring_locationid": "VARCHAR", "measureddtw": "DOUBLE"}
+    assert _summary(monkeypatch, no_time, _SummaryCon(1, 99),
+                    bs={"monitoring_locationid": {"type": "TEXT"}})[0] is None
+
+
+def test_resolve_adds_the_summary_next_to_its_child(monkeypatch):
+    monkeypatch.setattr(related.source, "_connect", lambda: _FakeCon())
+    monkeypatch.setattr(related, "_materialize_child", lambda *a: {"href": "raw"})
+    monkeypatch.setattr(related, "_materialize_summary", lambda *a: {"href": "daily"})
+
+    def fake_pg(con, sql):
+        if "domain_topic =" in sql:
+            return [("[]",)]
+        return [("gw_reading", "gw", "Readings", '{"readingdate": {"type": "TIMESTAMP"}}',
+                 '[{"sourceColumn": "monitoring_locationid", "targetDomainTopic": "gw_wells", '
+                 '"targetColumn": "monitoring_locationid"}]')]
+    monkeypatch.setattr(related, "_pg", fake_pg)
+
+    out = related.resolve(Topic(schema="gw", layer="gw_wells_current"))
+    assert out["assets"] == {"gw_reading": {"href": "raw"}, "gw_reading_daily": {"href": "daily"}}
+
+
+def test_rows_for_width_clamps_to_archive_limits():
+    assert related._rows_for_width(0) == related.sink_archive.ROW_GROUP_MAX
+    assert related._rows_for_width(10**9) == related.sink_archive.ROW_GROUP_MIN
+    assert related._rows_for_width(200) == related.sink_archive.TARGET_ROW_GROUP_BYTES // 200
