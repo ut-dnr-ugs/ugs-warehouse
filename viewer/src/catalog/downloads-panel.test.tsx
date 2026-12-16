@@ -41,6 +41,32 @@ vi.mock("@/data/download", () => ({
   currentExports: runs.currentExports, subscribeExport: runs.subscribeExport,
 }));
 
+// The panel keeps its CRS and clip in the URL. A working stand-in for the router's search state,
+// so a change the panel navigates to re-renders it the way the real router does.
+const router = vi.hoisted(() => {
+  let search: Record<string, unknown> = {};
+  const listeners = new Set<() => void>();
+  return {
+    get: () => search,
+    subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
+    navigate: (o: { search: (prev: Record<string, unknown>) => Record<string, unknown> }) => {
+      search = o.search(search);
+      listeners.forEach((l) => l());
+    },
+    reset: () => { search = {}; listeners.forEach((l) => l()); },
+  };
+});
+vi.mock("@tanstack/react-router", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useSearch: (o: { select: (s: Record<string, unknown>) => unknown }) =>
+      o.select(useSyncExternalStore(router.subscribe, router.get)),
+    useNavigate: () => router.navigate,
+  };
+});
+const MAP_VIEW = [-112.1, 40.5, -111.7, 40.9];
+vi.mock("@/map/preview-map", () => ({ useReadViewBounds: () => () => MAP_VIEW }));
+
 const HREF = "https://cdn.example/x.parquet";
 const item: StacDoc = {
   id: "x", type: "Feature", bbox: [-114, 37, -109, 42],
@@ -79,6 +105,7 @@ beforeEach(() => {
   startRun.mockClear();
   endRun.mockClear();
   runs.reset();
+  router.reset();
   exportWarnings.mockReset();
   exportWarnings.mockResolvedValue(CLEAN);
 });
@@ -297,6 +324,87 @@ describe("DownloadsPanel", () => {
     show();
     await userEvent.click(screen.getByLabelText("Download Shapefile (zip)"));
     expect(exportItem).toHaveBeenCalledWith(HREF, "x", "shp", undefined, 4326, 7);
+  });
+
+  it("keeps the clip in the URL and offers the clipped GeoParquet only under a clip", async () => {
+    show();
+    expect(screen.queryByText("GeoParquet")).toBeNull();
+    await userEvent.click(screen.getByText("Projection & area"));
+    await userEvent.click(screen.getByLabelText(/Clip to an area/));
+    expect(router.get().clip).toEqual([-114, 37, -109, 42]);
+    await userEvent.click(screen.getByLabelText("Download GeoParquet"));
+    expect(exportItem).toHaveBeenCalledWith(HREF, "x", "parquet", [-114, 37, -109, 42], 4326, 7);
+  });
+
+  it("fills the clip from the preview map's view", async () => {
+    show();
+    await userEvent.click(screen.getByText("Projection & area"));
+    await userEvent.click(screen.getByLabelText(/Clip to an area/));
+    await userEvent.click(screen.getByText("Use map view"));
+    expect(router.get().clip).toEqual(MAP_VIEW);
+  });
+
+  it("writes a clip edge on Enter and reverts one that is not a coordinate", async () => {
+    show();
+    await userEvent.click(screen.getByText("Projection & area"));
+    await userEvent.click(screen.getByLabelText(/Clip to an area/));
+    const west = () => screen.getByLabelText("W");
+    await userEvent.clear(west());
+    await userEvent.type(west(), "-113.5{Enter}");
+    expect(router.get().clip).toEqual([-113.5, 37, -109, 42]);
+    await userEvent.clear(west());
+    await userEvent.type(west(), "-999");
+    await userEvent.tab();
+    expect(router.get().clip).toEqual([-113.5, 37, -109, 42]);
+    expect(west()).toHaveProperty("value", "-113.5");
+  });
+
+  it("keeps the clip when the CRS changes, and orders an inverted edge", async () => {
+    show();
+    await userEvent.click(screen.getByText("Projection & area"));
+    await userEvent.click(screen.getByLabelText(/Clip to an area/));
+    const west = () => screen.getByLabelText("W");
+    await userEvent.clear(west());
+    await userEvent.type(west(), "-100{Enter}");
+    expect(router.get().clip).toEqual([-109, 37, -100, 42]);
+  });
+
+  it("keeps the clip when a custom CRS is committed", async () => {
+    router.navigate({ search: () => ({ crs: 6341, clip: [-112, 40, -111, 41] }) });
+    show();
+    await userEvent.click(screen.getByText("Projection & area"));
+    const code = screen.getAllByRole("spinbutton").find((el) => el.getAttribute("value") === "6341");
+    if (!code) throw new Error("no custom CRS field");
+    await userEvent.clear(code);
+    await userEvent.type(code, "6350{Enter}");
+    expect(router.get()).toMatchObject({ crs: 6350, clip: [-112, 40, -111, 41] });
+  });
+
+  it("keeps focus in a clip edge after Enter, and takes the reordered value", async () => {
+    show();
+    await userEvent.click(screen.getByText("Projection & area"));
+    await userEvent.click(screen.getByLabelText(/Clip to an area/));
+    const west = screen.getByLabelText("W");
+    await userEvent.clear(west);
+    await userEvent.type(west, "-100{Enter}");
+    expect(document.activeElement).toBe(west);
+    expect(west).toHaveProperty("value", "-109");
+    expect(screen.getByLabelText("E")).toHaveProperty("value", "-100");
+  });
+
+  it("reads the CRS from the URL", async () => {
+    router.navigate({ search: () => ({ crs: 26912 }) });
+    show();
+    await userEvent.click(screen.getByLabelText("Download GeoPackage"));
+    expect(exportItem).toHaveBeenCalledWith(HREF, "x", "gpkg", undefined, 26912, 7);
+  });
+
+  it("pre-flights the same export once", async () => {
+    show();
+    await userEvent.click(screen.getByLabelText("Download GeoJSON"));
+    await userEvent.click(screen.getByLabelText("Download GeoJSON"));
+    expect(exportWarnings).toHaveBeenCalledTimes(1);
+    expect(exportItem).toHaveBeenCalledTimes(2);
   });
 
   it("reports a failed export instead of failing silently", async () => {

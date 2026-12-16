@@ -23,6 +23,7 @@ import { useLiveLegend, useStyleLayers } from "@/stac/styles";
 import { joinsRows, type PreviewSpec, type Renders, specItemId } from "./preview-spec";
 import { gateOf, gateZoom, useGateDir, ZoomGateNotice } from "./zoomgate";
 import { UiSelect } from "@/ui/select";
+import { bboxRing } from "@/lib/bbox";
 
 ensurePmtilesProtocol();   // this module is lazy, so registration happens the first time a map loads
 
@@ -53,7 +54,7 @@ async function loadSpriteImages(map: maplibregl.Map, base: string): Promise<void
 }
 
 // ---- the single persistent map, portaled into the active slot (or a hidden keep-alive holder) ----
-export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMismatch, renders, sel, onSel, onFeatureSelect, onClearSelection, onIdentify }: {
+export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMismatch, renders, sel, onSel, onFeatureSelect, onClearSelection, onIdentify, mapRef }: {
   spec: PreviewSpec; slotEl: HTMLElement | null;
   focus: FocusSel | null; onFeatureClick: (id: number, props?: Record<string, unknown>) => void;
   onMismatch?: () => void;
@@ -61,8 +62,10 @@ export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMism
   onFeatureSelect?: (props: Record<string, unknown>, fid: number | null, bbox?: FocusSel["bbox"]) => void;
   onClearSelection?: () => void;
   onIdentify?: (r: IdentifyResult | null) => void;
+  mapRef: React.RefObject<MapRef | null>;   // owned by the provider, which reads the view from it
 }) {
-  const mapRef = useRef<MapRef>(null);
+  // The Export panel's clip, drawn so the user sees the area the export keeps.
+  const clip = useSearch({ from: "__root__", select: (s) => s.clip });
   // The map is portaled into ONE stable, detached container that NEVER changes identity, so the
   // <MapGL> subtree (and its WebGL context) is created once and never torn down. We then move that
   // container element between the active slot and a hidden parking holder with plain appendChild —
@@ -102,7 +105,7 @@ export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMism
     let live = true;
     loadSpriteImages(map, sprite).then(() => { if (live) setSpriteReady(true); }).catch(() => { if (live) setSpriteReady(true); });
     return () => { live = false; };
-  }, [sprite, mapLoaded]);
+  }, [sprite, mapLoaded, mapRef]);
 
   // Register the cog:// protocol lazily the first time a COG spec appears.
   useEffect(() => {
@@ -136,7 +139,7 @@ export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMism
     }
     const b = boundsOf(spec.item);
     if (b) map.fitBounds(b, { padding: 16, duration: 0 });
-  }, [fitKey, mapLoaded, spec, showDem]);
+  }, [fitKey, mapLoaded, spec, showDem, mapRef]);
 
   // Fly to a picked feature (table row click, or Zoom to on the feature card). Keyed on focus.key so re-picking the same row re-flies.
   const fb = focus?.bbox;
@@ -155,7 +158,7 @@ export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMism
     if (dest && container.parentNode !== dest) dest.appendChild(container);
     const t = setTimeout(() => mapRef.current?.getMap()?.resize(), 0);
     return () => clearTimeout(t);
-  }, [slotEl, container]);
+  }, [slotEl, container, mapRef]);
 
   // ---- derived vector render data ----
   const layers = isVector ? (sprite && !spriteReady ? [] : (styleLayers ?? NEUTRAL_LAYERS)) : [];
@@ -341,6 +344,14 @@ export default function PreviewMap({ spec, slotEl, focus, onFeatureClick, onMism
             </Source>
           )}
           {spec?.kind === "cog" && cogReady && spec.unitsHref && <IdentifyLayer slug="cog" href={spec.unitsHref} />}
+
+          {clip && (
+            <Source id="export-clip" type="geojson"
+              data={{ type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: bboxRing(clip) } }}>
+              <Layer id="export-clip-fill" type="fill" paint={{ "fill-color": "#d1491c", "fill-opacity": 0.08 }} />
+              <Layer id="export-clip-line" type="line" paint={{ "line-color": "#d1491c", "line-width": 2, "line-dasharray": [2, 1] }} />
+            </Source>
+          )}
 
           {/* Footprint outline */}
           {spec?.kind === "footprint" && (
