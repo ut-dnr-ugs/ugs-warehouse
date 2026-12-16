@@ -234,11 +234,27 @@ def test_invalid_polygons_still_get_every_level(uploads, monkeypatch):
         assert {k for (k,) in kinds} <= {"POLYGON", "MULTIPOLYGON"}, kinds
 
 
-def test_merge_tolerates_geometry_simplify_makes_invalid():
-    """`_merge()` runs after `ST_Simplify`, which does not preserve topology and can turn a valid
-    ring self-intersecting, something `_made_valid()` (which only validates the source, before
-    simplification) does not catch. The union must repair that rather than raise
-    `TopologyException`, the same way `_made_valid()` already repairs the source."""
+def test_overview_table_repairs_invalid_source_geometry():
+    """Bow-ties fed straight in, bypassing `_made_valid()` (the source-level repair `write_overviews`
+    normally runs first): `_overview_table()` must still hand back valid geometry on its own, since
+    `ST_SimplifyPreserveTopology` has a known GEOS edge case that can leave a shape invalid."""
+    con = duckdb.connect()
+    con.execute("INSTALL spatial; LOAD spatial;")
+    con.execute(
+        "CREATE VIEW v AS SELECT i + 1 AS feature_id, 'w' AS name, ST_GeomFromText("
+        "'POLYGON((' || i || ' 0, ' || (i + 1) || ' 1, ' || (i + 1) || ' 0, ' "
+        "|| i || ' 1, ' || i || ' 0))') AS geom FROM range(5) r(i)")
+    assert con.execute("SELECT count(*) FROM v WHERE NOT ST_IsValid(geom)").fetchone()[0] == 5
+    table = sink_archive._overview_table(con, "v", 1.0)
+    kinds = con.execute(f"SELECT DISTINCT ST_GeometryType(geom)::VARCHAR, ST_IsValid(geom) "
+                        f"FROM {table}").fetchall()
+    assert kinds == [("MULTIPOLYGON", True)]
+
+
+def test_merge_tolerates_invalid_geometry():
+    """`_merge()` is belt-and-suspenders: `_overview_table()` validates its own output before
+    `_merge()` ever runs, but `ST_Union_Agg` still raises `TopologyException` on invalid input, so
+    `_merge()` repairs what it is handed rather than assume its one caller already did."""
     con = duckdb.connect()
     con.execute("INSTALL spatial; LOAD spatial;")
     # Five self-intersecting "bow-tie" rings, confirmed to make ST_Union_Agg raise
