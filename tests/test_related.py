@@ -396,6 +396,13 @@ def test_summary_select_means_measures_per_parent_day():
         'ORDER BY "monitoring_locationid" COLLATE "C", date_trunc(\'day\', "readingdate")::date')
 
 
+def test_measure_re_matches_numeric_and_case_insensitive():
+    for typ in ["DECIMAL(10,2)", "decimal", "NUMERIC", "numeric(8,2)", "DOUBLE", "double precision", "FLOAT", "REAL"]:
+        assert related._MEASURE_RE.match(typ)
+    for non_measure in ["INTEGER", "BIGINT", "VARCHAR", "TEXT", "DATE", "TIMESTAMP"]:
+        assert not related._MEASURE_RE.match(non_measure)
+
+
 class _SummaryCon:
     """Records the COPY and answers the size check with (days, records)."""
     def __init__(self, days, records):
