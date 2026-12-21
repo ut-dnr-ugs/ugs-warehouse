@@ -1,18 +1,21 @@
 """Topic primitives.
 
-A `Topic` = a `{schema}.{layer}_current` Postgres serving table the warehouse
-ingests. There is no hard-coded registry: topics are discovered at runtime via
-`source.discover()` or carried in the Pub/Sub trigger payload, so adding a new
-`_current` upstream is zero-config here.
+A `Topic` = either:
+  * a `{schema}.{layer}_current` Postgres serving table (Lane A, `backend="postgres"`), or
+  * a `{schema}.{layer}` DuckLake table (Lane B, `backend="ducklake"`).
 
-`MART_SCHEMAS` is the small list of dbt mart schemas the warehouse considers —
-discovery only scans these.
+There is no hard-coded topic registry: topics are discovered at runtime via `source.discover()` or
+carried in the Pub/Sub trigger payload, so adding a new upstream table is zero-config here.
+
+`MART_SCHEMAS` (Postgres) and `DUCKLAKE_SCHEMAS` (DuckLake) are the small lists of schemas
+discovery scans.
 """
 from __future__ import annotations
 
 import os
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from ..core import identifiers
 
@@ -22,6 +25,13 @@ from ..core import identifiers
 MART_SCHEMAS: tuple[str, ...] = (
     "hazards", "emp", "gengis", "wetlands", "mapping", "geochron", "boreholes", "gwportal", "ufn",
 )
+
+# Lane B schemas whose authoritative tables live in DuckLake (written by dbt-duckdb in dataELT)
+# rather than Postgres `*_current` tables (ugs-warehouse #51, #703).
+DUCKLAKE_SCHEMAS: tuple[str, ...] = ("ufn",)
+
+Backend = Literal["postgres", "ducklake"]
+VALID_BACKENDS: tuple[str, ...] = ("postgres", "ducklake")
 
 # Which serving-table generation to ingest: `_current` (public, default) or `_review` (gated,
 # pre-release). The REVIEW build sets WAREHOUSE_TABLE_SUFFIX=_review AND the review output prefixes
@@ -38,8 +48,9 @@ IDENT_RE = identifiers.IDENT_RE  # re-export: defined here before core/identifie
 
 @dataclass(frozen=True)
 class Topic:
-    layer: str   # `_current` table name (= MapLibre source-layer)
-    schema: str  # Postgres / dbt mart schema (= warehouse partition root)
+    layer: str   # `_current` table name (Postgres) or bare table name (DuckLake)
+    schema: str  # Postgres / dbt mart schema or DuckLake schema (= warehouse partition root)
+    backend: Backend = "postgres"
 
     def __post_init__(self) -> None:
         """Reject anything that is not a bare SQL identifier (see IDENT_RE), on every construction
@@ -49,47 +60,66 @@ class Topic:
         a non-string `topic` would otherwise raise TypeError out of the regex, and the service
         catches only ValueError.
         """
+        if self.backend not in VALID_BACKENDS:
+            raise ValueError(
+                f"topic backend must be one of {VALID_BACKENDS}; got {self.backend!r}"
+            )
         for name, value in (("schema", self.schema), ("layer", self.layer)):
             identifiers.require_identifier(f"topic {name}", value)
-        # Every artifact is keyed by `stem`, and `removesuffix` is neither injective nor
-        # total: without the suffix requirement, `hazards_qfaults` and `hazards_qfaults_current`
-        # share a stem, so ingesting the former would overwrite the latter's published parquet,
-        # PMTiles, STAC item and DuckLake table (CREATE OR REPLACE). `_current` alone would strip
-        # to "". Requiring the suffix also keeps a public build from being pointed at a `_review`
-        # table and publishing gated rows.
-        if not self.layer.endswith(TABLE_SUFFIX) or len(self.layer) == len(TABLE_SUFFIX):
-            raise ValueError(
-                f"topic layer must be a non-empty name ending in {TABLE_SUFFIX!r}; "
-                f"got {self.layer!r}"
-            )
+        # Postgres topics must end in TABLE_SUFFIX so `removesuffix` is injective and a public
+        # build cannot be pointed at a `_review` table. Lane B DuckLake tables have no `_current`
+        # suffix — their table name IS the stem.
+        if self.backend == "postgres":
+            if not self.layer.endswith(TABLE_SUFFIX) or len(self.layer) == len(TABLE_SUFFIX):
+                raise ValueError(
+                    f"topic layer must be a non-empty name ending in {TABLE_SUFFIX!r}; "
+                    f"got {self.layer!r}"
+                )
 
     @property
     def stem(self) -> str:
-        """Bare topic name, the serving suffix (`_current`/`_review`) stripped — so a review layer
-        gets the SAME artifact stem as its public counterpart (only the output prefix differs)."""
+        """Bare topic name, the serving suffix (`_current`/`_review`) stripped on Postgres topics —
+        so a review layer gets the SAME artifact stem as its public counterpart."""
+        if self.backend == "ducklake":
+            return self.layer
         return self.layer.removesuffix(TABLE_SUFFIX)
 
     @property
     def fqn(self) -> str:
         return f"{self.schema}.{self.layer}"
 
+    @property
+    def cli_spec(self) -> str:
+        """Round-trippable argument for `Topic.parse` / `--topic`."""
+        return f"ducklake:{self.fqn}" if self.backend == "ducklake" else self.fqn
+
     @classmethod
     def parse(cls, dotted: str) -> "Topic":
-        """Parse a `schema.layer_current` string into a Topic."""
-        if "." not in dotted:
+        """Parse `schema.layer_current` (Postgres) or `ducklake:schema.layer` (DuckLake)."""
+        backend: Backend = "postgres"
+        spec = dotted
+        if ":" in dotted:
+            prefix, spec = dotted.split(":", 1)
+            if prefix not in VALID_BACKENDS:
+                raise ValueError(
+                    f"topic backend prefix must be one of {VALID_BACKENDS} (got {prefix!r})"
+                )
+            backend = prefix  # type: ignore[assignment]
+        if "." not in spec:
             raise ValueError(
-                f"topic must be 'schema.layer_current' (got {dotted!r})"
+                f"topic must be 'schema.layer_current' or 'ducklake:schema.layer' (got {dotted!r})"
             )
-        schema, layer = dotted.split(".", 1)
-        return cls(layer=layer, schema=schema)
+        schema, layer = spec.split(".", 1)
+        return cls(layer=layer, schema=schema, backend=backend)
 
 
 def from_pubsub(payload: dict) -> Topic:
-    """Build a Topic from a publish-event payload `{schema, topic}`."""
+    """Build a Topic from a publish-event payload `{schema, topic[, backend]}`."""
     schema = payload.get("schema")
     layer = payload.get("topic") or payload.get("layer")
+    backend = payload.get("backend") or "postgres"
     if not schema or not layer:
         raise ValueError(f"payload missing schema/topic: {payload}")
-    return Topic(layer=layer, schema=schema)
+    return Topic(layer=layer, schema=schema, backend=backend)
 
 

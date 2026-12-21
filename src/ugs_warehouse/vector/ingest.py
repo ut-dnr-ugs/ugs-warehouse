@@ -104,13 +104,17 @@ def _data_sinks(topic: Topic, con, view: str, written: dict[str, gcs.FileMeta]) 
     def _pmtiles() -> None:
         written["pmtiles"] = sink_pmtiles.build(topic, con, view)
 
-    return [
-        ("ducklake", lambda: sink_ducklake.write(topic, con, view)),
+    sinks = [
         ("archive",  _archive),
         ("overview", _overview),
         ("geojson",  _geojson),
         ("pmtiles",  _pmtiles),
     ]
+    # Lane B topics already live in DuckLake (owned by dbt-duckdb in dataELT); rewriting them
+    # here would overwrite the source table and inject `feature_id` into the next fingerprint.
+    if topic.backend != "ducklake":
+        sinks.insert(0, ("ducklake", lambda: sink_ducklake.write(topic, con, view)))
+    return sinks
 
 
 def _run_sink(topic: Topic, name: str, fn) -> bool:
@@ -225,9 +229,10 @@ def _run_sinks(topic: Topic, con, view: str, backend, dry_run: bool, skip_refres
 def _ingest(topic: Topic, dry_run: bool = False, skip_refresh: bool = False,
             skip_unchanged: bool = True) -> int:
     backend = _backend()
-    # One DuckDB connection streams Postgres scan → transform → materialize (no pyarrow, no
+    # One DuckDB connection streams source scan → transform → materialize (no pyarrow, no
     # Python-held rows; DuckDB spills under its memory cap). The sinks read the materialized table.
-    log.info("[%s] reading from Postgres (streaming, single DuckDB)", topic.fqn,
+    src_label = "DuckLake" if topic.backend == "ducklake" else "Postgres"
+    log.info("[%s] reading from %s (streaming, single DuckDB)", topic.fqn, src_label,
              extra={"topic": topic.fqn})
     con, view = backend.stream_transformed(topic)
     # The sinks read `view` through `con`, so the close waits until they're done. Without it the
@@ -268,8 +273,8 @@ def main() -> int:
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument(
         "--topic",
-        help="dotted form: schema.layer_current "
-             "(e.g. hazards.hazards_qfaults_current)",
+        help="dotted form: schema.layer_current or ducklake:schema.layer "
+             "(e.g. hazards.hazards_qfaults_current, ducklake:ufn.ufn_stations)",
     )
     g.add_argument(
         "--all",
