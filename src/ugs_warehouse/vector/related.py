@@ -38,11 +38,11 @@ parent ingest (matches `source.read_metadata`).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
 import os
 import re
 import tempfile
+from dataclasses import dataclass
 
 from ..core import config, gcs, identifiers, stac
 from . import sink_archive, sink_stac, source
