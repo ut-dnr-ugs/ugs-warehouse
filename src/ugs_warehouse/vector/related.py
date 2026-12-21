@@ -145,12 +145,22 @@ def _ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _sort_columns(rel: dict, business_schema: dict) -> list[str]:
-    """The child's FK columns, then its first date/timestamp column. Sorted this way one parent's
-    rows sit in one or two row groups, so a reader filtering on the FK prunes the rest."""
-    fk = _cols(rel, "source")
-    when = next((n for n, spec in (business_schema or {}).items()
-                 if n not in fk and _TIME_RE.match(str(spec.get("type", "") if isinstance(spec, dict) else spec))),
+def _is_text(col_type: str) -> bool:
+    """True for Postgres text/varchar types reported by DuckDB's DESCRIBE."""
+    t = str(col_type).upper()
+    return t.startswith("VARCHAR") or t == "TEXT"
+
+
+def _sort_columns(rel: dict, types: dict[str, str]) -> list[str]:
+    """The child's FK columns, then its first date/timestamp column in table ordinal order.
+
+    Takes `types` from DESCRIBE rather than `business_schema` because Postgres `jsonb` orders keys
+    by length then name, so shorter audit columns (e.g. `loaddate`) would beat `readingdate` and a
+    stale registry column could shadow the real timestamp column.
+    """
+    fk = [c for c in _cols(rel, "source") if c in types]
+    when = next((n for n, t in types.items()
+                 if n not in fk and _TIME_RE.match(str(t))),
                 None)
     return fk + ([when] if when else [])
 
@@ -198,8 +208,8 @@ def _materialize_child(con, child_topic: str, schema: str, display: str | None,
             types = dict(con.execute(
                 f'SELECT column_name, column_type FROM (DESCRIBE {source.PG_ALIAS}."{schema}"."{table}")'
             ).fetchall())
-            order = [c for c in _sort_columns(rel, business_schema) if c in types]
-            text = frozenset(c for c in order if types[c] == "VARCHAR")
+            order = _sort_columns(rel, types)
+            text = frozenset(c for c in order if _is_text(types[c]))
             select = _child_select(schema, table, order, text)
             # postgres_query is one ordered stream and COPY keeps insertion order, so the sort holds.
             con.execute(

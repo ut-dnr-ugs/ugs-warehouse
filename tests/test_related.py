@@ -343,10 +343,19 @@ def test_sink_stac_ducklake_review_only(monkeypatch):
 def test_sort_columns_fk_then_first_time_column():
     rel = {"sourceColumn": "monitoring_locationid", "targetDomainTopic": "gw_monitoring_locations",
            "targetColumn": "monitoring_locationid"}
-    bs = {"measuredlevel": {"type": "NUMERIC"}, "readingdate": {"type": "TIMESTAMP"},
-          "monitoring_locationid": {"type": "TEXT"}, "loaddate": "DATE"}
-    assert related._sort_columns(rel, bs) == ["monitoring_locationid", "readingdate"]
-    assert related._sort_columns(rel, {"x": {"type": "TEXT"}}) == ["monitoring_locationid"]
+    types = {"measuredlevel": "NUMERIC", "readingdate": "TIMESTAMP",
+             "monitoring_locationid": "VARCHAR", "loaddate": "DATE"}
+    assert related._sort_columns(rel, types) == ["monitoring_locationid", "readingdate"]
+    assert related._sort_columns(rel, {"monitoring_locationid": "VARCHAR", "x": "TEXT"}) == ["monitoring_locationid"]
+    assert related._sort_columns(rel, {"x": "TEXT"}) == []
+
+
+def test_is_text_matches_varchar_and_text():
+    assert related._is_text("VARCHAR")
+    assert related._is_text("VARCHAR(64)")
+    assert related._is_text("TEXT")
+    assert not related._is_text("INTEGER")
+    assert not related._is_text("TIMESTAMP")
 
 
 def test_child_select_quotes_and_orders():
