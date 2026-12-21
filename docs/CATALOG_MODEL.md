@@ -90,6 +90,27 @@ Item's `data` asset. This one is from the unit polygons of OFR-784DM (Mills Junc
 
 The viewer uses it to show a clicked feature's related rows.
 
+When a related child is a dense time series (has a timestamp column, measured numeric columns, and at
+least two rows per parent-day), the pipeline also publishes a daily-mean rollup asset (`{child}_daily`)
+carrying `ugs:summary` alongside `ugs:foreign_keys` and `table:row_count`:
+
+```json
+"ugs:summary": {
+  "of": "gw_reading",
+  "period": "P1D",
+  "method": "mean",
+  "count_column": "n_records"
+}
+```
+
+- `of`: asset key of the raw child table this asset summarizes.
+- `period`: ISO 8601 aggregation duration (`P1D` for daily).
+- `method`: aggregation applied to each measured column (`mean`).
+- `count_column`: integer column holding the number of source rows folded into each summary row.
+
+Clients use `ugs:summary` to pick the small rollup for charts/popups while keeping the raw child asset
+for full-resolution downloads.
+
 ### Where relationships come from
 
 - **Serving topics** take them from the foreign keys declared in the database, which dbt tests
