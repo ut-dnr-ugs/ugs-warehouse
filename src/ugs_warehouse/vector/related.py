@@ -153,12 +153,22 @@ def _ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _sort_columns(rel: dict, business_schema: dict) -> list[str]:
-    """The child's FK columns, then its first date/timestamp column. Sorted this way one parent's
-    rows sit in one or two row groups, so a reader filtering on the FK prunes the rest."""
-    fk = _cols(rel, "source")
-    when = next((n for n, spec in (business_schema or {}).items()
-                 if n not in fk and _TIME_RE.match(str(spec.get("type", "") if isinstance(spec, dict) else spec))),
+def _is_text(col_type: str) -> bool:
+    """True for Postgres text/varchar types reported by DuckDB's DESCRIBE."""
+    t = str(col_type).upper()
+    return t.startswith("VARCHAR") or t == "TEXT"
+
+
+def _sort_columns(rel: dict, types: dict[str, str]) -> list[str]:
+    """The child's FK columns, then its first date/timestamp column in table ordinal order.
+
+    Takes `types` from DESCRIBE rather than `business_schema` because Postgres `jsonb` orders keys
+    by length then name, so shorter audit columns (e.g. `loaddate`) would beat `readingdate` and a
+    stale registry column could shadow the real timestamp column.
+    """
+    fk = [c for c in _cols(rel, "source") if c in types]
+    when = next((n for n, t in types.items()
+                 if n not in fk and _TIME_RE.match(str(t))),
                 None)
     return fk + ([when] if when else [])
 
@@ -191,15 +201,15 @@ def _rows_for_width(per_row: float) -> int:
                min(sink_archive.ROW_GROUP_MAX, int(sink_archive.TARGET_ROW_GROUP_BYTES / per_row)))
 
 
-def _layout(con, schema: str, table: str, rel: dict, business_schema: dict
+def _layout(con, schema: str, table: str, rel: dict
             ) -> tuple[dict[str, str], list[str], frozenset[str]]:
     """The child's real column types (not the registry's: a stale registry column must not fail
     the COPY), its sort columns that exist, and which of those are text."""
     types = dict(con.execute(
         f'SELECT column_name, column_type FROM (DESCRIBE {source.PG_ALIAS}."{schema}"."{table}")'
     ).fetchall())
-    order = [c for c in _sort_columns(rel, business_schema) if c in types]
-    return types, order, frozenset(c for c in order if types[c] == "VARCHAR")
+    order = _sort_columns(rel, types)
+    return types, order, frozenset(c for c in order if _is_text(types[c]))
 
 
 def _summary_select(schema: str, table: str, keys: list[str], when: str, measures: list[str],
@@ -228,7 +238,7 @@ def _materialize_child(con, child_topic: str, schema: str, display: str | None,
         with tempfile.TemporaryDirectory() as tmp:
             local = os.path.join(tmp, f"{table}.parquet")
             rows = _rows_per_group(con, schema, table)
-            types, order, text = _layout(con, schema, table, rel, business_schema)
+            types, order, text = _layout(con, schema, table, rel)
             select = _child_select(schema, table, order, text)
             # postgres_query is one ordered stream and COPY keeps insertion order, so the sort holds.
             con.execute(
@@ -265,7 +275,7 @@ def _materialize_summary(con, child_topic: str, schema: str, display: str | None
     try:
         identifiers.require_identifier("related schema", schema)
         identifiers.require_identifier("related child_topic", child_topic)
-        types, order, text = _layout(con, schema, table, rel, business_schema)
+        types, order, text = _layout(con, schema, table, rel)
         keys = [c for c in _cols(rel, "source") if c in types]
         when = next((c for c in order if c not in keys), None)
         # A DATE child is already daily; only a timestamp has days to fold.
