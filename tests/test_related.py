@@ -413,24 +413,36 @@ def test_measure_re_matches_numeric_and_case_insensitive():
 
 
 class _SummaryCon:
-    """Records the COPY and answers the size check with (days, records)."""
-    def __init__(self, days, records):
-        self.sql, self.answer = [], (days, records)
+    """Records COPY/SELECT statements and answers count/sum and width queries."""
+    def __init__(self, days, records, width=256, touch_files=False):
+        self.sql, self.days, self.records, self.width = [], days, records, width
+        self.touch_files = touch_files
+        self._last = None
 
     def execute(self, sql, *a):
         self.sql.append(sql)
+        if self.touch_files and sql.startswith("COPY "):
+            target = sql.split(" TO '", 1)[1].split("'", 1)[0]
+            with open(target, "wb") as fp:
+                fp.write(b"parquet")
+        if "avg(len(to_json" in sql:
+            self._last = (self.width,)
+        elif "coalesce(sum(" in sql:
+            self._last = (self.days, self.records)
+        else:
+            self._last = None
         return self
 
     def fetchone(self):
-        return self.answer
+        return self._last
 
 
 def _summary(monkeypatch, types, con, bs=None):
-    monkeypatch.setattr(related, "_layout", lambda c, s, t, r, b: (
-        types, [c for c in related._sort_columns(r, b) if c in types],
-        frozenset(c for c in related._sort_columns(r, b) if types.get(c) == "VARCHAR")))
+    monkeypatch.setattr(related, "_layout", lambda c, s, t, r: (
+        types, related._sort_columns(r, types),
+        frozenset(c for c in related._sort_columns(r, types) if related._is_text(types[c]))))
     uploads = []
-    monkeypatch.setattr(related.gcs, "upload", lambda local, path, **k: uploads.append(path) or {})
+    monkeypatch.setattr(related.gcs, "upload", lambda local, path, **k: uploads.append((local, path)) or {})
     monkeypatch.setattr(related.stac, "file_fields", lambda meta: {})
     bs = bs or {"monitoring_locationid": {"type": "TEXT"}, "readingdate": {"type": "TIMESTAMP"}}
     asset = related._materialize_summary(con, "gw_reading", "gw", "Readings", _GW_REL, bs, "gw_wells")
@@ -440,12 +452,17 @@ def _summary(monkeypatch, types, con, bs=None):
 def test_materialize_summary_writes_daily_means(monkeypatch):
     con = _SummaryCon(days=100, records=2400)
     asset, uploads = _summary(monkeypatch, _GW_TYPES, con)
-    assert uploads == [f"{config.ARCHIVE_PREFIX}/gw_wells/related/gw_reading_daily.parquet"]
-    copy = next(s for s in con.sql if s.startswith("COPY"))
+    assert [p for _, p in uploads] == [f"{config.ARCHIVE_PREFIX}/gw_wells/related/gw_reading_daily.parquet"]
+    copies = [s for s in con.sql if s.startswith("COPY")]
+    # Fits in one row group (100 <= rows): uploads first directly with no rewrite.
+    assert len(copies) == 1
+    assert uploads[0][0].endswith(".first.parquet")
+    copy = copies[0]
     # Decimal and double columns are measures; integer ids and text are not.
     assert 'avg("measureddtw")' in copy and 'avg("temperature")' in copy
     assert "objectid" not in copy and "note" not in copy
     assert asset["roles"] == ["data", "related"]
+    assert asset["table:row_count"] == 100
     assert asset["ugs:summary"] == {"of": "gw_reading", "period": "P1D", "method": "mean",
                                     "count_column": "n_records"}
     assert asset["ugs:foreign_keys"][0]["fields"] == ["monitoring_locationid"]
@@ -453,9 +470,35 @@ def test_materialize_summary_writes_daily_means(monkeypatch):
         "monitoring_locationid", "readingdate", "measureddtw", "temperature", "n_records"]
 
 
+def test_materialize_summary_rewrites_and_unlinks_when_multi_row_group(monkeypatch):
+    import os
+    con = _SummaryCon(days=500_000, records=2_000_000, width=256, touch_files=True)
+    seen_first_exists = []
+
+    def fake_upload(local, path, **k):
+        first = local.replace(".parquet", ".first.parquet")
+        seen_first_exists.append(os.path.exists(first))
+        return {}
+
+    monkeypatch.setattr(related, "_layout", lambda c, s, t, r: (
+        _GW_TYPES, related._sort_columns(r, _GW_TYPES),
+        frozenset(c for c in related._sort_columns(r, _GW_TYPES) if related._is_text(_GW_TYPES[c]))))
+    monkeypatch.setattr(related.gcs, "upload", fake_upload)
+    monkeypatch.setattr(related.stac, "file_fields", lambda meta: {})
+
+    asset = related._materialize_summary(con, "gw_reading", "gw", "Readings", _GW_REL, {}, "gw_wells")
+    copies = [s for s in con.sql if s.startswith("COPY")]
+    assert len(copies) == 2
+    assert seen_first_exists == [False]
+    assert asset["table:row_count"] == 500_000
+
+
 def test_materialize_summary_skips_when_it_would_not_shrink(monkeypatch):
-    asset, uploads = _summary(monkeypatch, _GW_TYPES, _SummaryCon(days=100, records=150))
+    con = _SummaryCon(days=100, records=150)
+    asset, uploads = _summary(monkeypatch, _GW_TYPES, con)
     assert asset is None and uploads == []
+    # Ratio check runs on `first`, skipping the rewrite COPY completely.
+    assert len([s for s in con.sql if s.startswith("COPY")]) == 1
 
 
 def test_materialize_summary_skips_daily_or_unmeasured_children(monkeypatch):

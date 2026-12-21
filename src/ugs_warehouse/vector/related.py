@@ -293,18 +293,24 @@ def _materialize_summary(con, child_topic: str, schema: str, display: str | None
                 f"COPY (SELECT * FROM postgres_query({_q(source.PG_ALIAS)}, {_q(select)})) "
                 f"TO '{first}' (FORMAT PARQUET, COMPRESSION ZSTD)"
             )
+            days, records = con.execute(
+                f"SELECT count(*), coalesce(sum({COUNT_COLUMN}), 0) FROM read_parquet('{first}')").fetchone()
+            if not days or records / days < _SUMMARY_MIN_RATIO:
+                return None
             # Sampling the width in Postgres would run the whole aggregate twice; the summary is
-            # small, so measure it here and rewrite it with groups near the archive's byte target.
+            # small, so measure it here and rewrite only when it spans more than one row group.
             width = con.execute(f"SELECT avg(len(to_json(u))) FROM (SELECT * FROM read_parquet('{first}') "
                                 f"LIMIT {_SAMPLE_ROWS}) u").fetchone()
             rows = _rows_for_width(float(width[0] or 0) if width else 0.0)
-            con.execute(f"COPY (SELECT * FROM read_parquet('{first}')) TO '{local}' "
-                        f"(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE {rows})")
-            days, records = con.execute(
-                f"SELECT count(*), coalesce(sum({COUNT_COLUMN}), 0) FROM read_parquet('{local}')").fetchone()
-            if not days or records / days < _SUMMARY_MIN_RATIO:
-                return None
-            meta = gcs.upload(local, path, content_type=PARQUET_MIME, cache_control=gcs.CACHE_MUTABLE)
+            if days <= rows:
+                upload_path = first
+            else:
+                con.execute(f"COPY (SELECT * FROM read_parquet('{first}')) TO '{local}' "
+                            f"(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE {rows})")
+                if os.path.exists(first):
+                    os.unlink(first)
+                upload_path = local
+            meta = gcs.upload(upload_path, path, content_type=PARQUET_MIME, cache_control=gcs.CACHE_MUTABLE)
     except Exception as e:  # noqa: BLE001 — a summary is best-effort; the raw child still ships
         print(f"[{parent_stem}] related '{key}' ({schema}.{table}) SKIP: {e}")
         return None
@@ -319,6 +325,7 @@ def _materialize_summary(con, child_topic: str, schema: str, display: str | None
                         f"`{child_topic}`."),
         "ugs:summary": {"of": child_topic, "period": "P1D", "method": "mean",
                         "count_column": COUNT_COLUMN},
+        "table:row_count": int(days),
         **stac.file_fields(meta),
     }
     fk = _foreign_key(rel)
