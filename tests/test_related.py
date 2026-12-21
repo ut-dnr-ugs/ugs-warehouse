@@ -338,3 +338,51 @@ def test_sink_stac_ducklake_review_only(monkeypatch):
     dl = captured["assets"]["ducklake"]
     assert dl["type"] == "application/x-ducklake-table"
     assert dl["href"].startswith("gs://") and dl["href"].endswith("energy_mineral/enmin_ucrc_wells")
+
+
+def test_sort_columns_fk_then_first_time_column():
+    rel = {"sourceColumn": "monitoring_locationid", "targetDomainTopic": "gw_monitoring_locations",
+           "targetColumn": "monitoring_locationid"}
+    types = {"measuredlevel": "NUMERIC", "readingdate": "TIMESTAMP",
+             "monitoring_locationid": "VARCHAR", "loaddate": "DATE"}
+    assert related._sort_columns(rel, types) == ["monitoring_locationid", "readingdate"]
+    assert related._sort_columns(rel, {"monitoring_locationid": "VARCHAR", "x": "TEXT"}) == ["monitoring_locationid"]
+    assert related._sort_columns(rel, {"x": "TEXT"}) == []
+
+
+def test_is_text_matches_varchar_and_text():
+    assert related._is_text("VARCHAR")
+    assert related._is_text("VARCHAR(64)")
+    assert related._is_text("TEXT")
+    assert not related._is_text("INTEGER")
+    assert not related._is_text("TIMESTAMP")
+
+
+def test_child_select_quotes_and_orders():
+    sql = related._child_select("gw", "gw_reading_current", ["monitoring_locationid", 'odd"col'],
+                                frozenset({"monitoring_locationid"}))
+    assert sql == ('SELECT * FROM "gw"."gw_reading_current" '
+                   'ORDER BY "monitoring_locationid" COLLATE "C", "odd""col"')
+    assert related._child_select("s", "t", [], limit=5) == 'SELECT * FROM "s"."t" LIMIT 5'
+
+
+class _WidthCon:
+    def __init__(self, width):
+        self.width = width
+
+    def execute(self, sql, params=None):
+        self.sql, self.params = sql, params
+        return self
+
+    def fetchone(self):
+        return (self.width,)
+
+
+def test_rows_per_group_targets_archive_bytes():
+    from ugs_warehouse.vector import sink_archive
+    con = _WidthCon(256)
+    assert related._rows_per_group(con, "gw", "gw_reading_current") == \
+        sink_archive.TARGET_ROW_GROUP_BYTES // 256
+    assert "postgres_query" in con.sql and con.params[1].endswith(f"LIMIT {related._SAMPLE_ROWS}")
+    assert related._rows_per_group(_WidthCon(None), "s", "t") == sink_archive.ROW_GROUP_MAX
+    assert related._rows_per_group(_WidthCon(10**9), "s", "t") == sink_archive.ROW_GROUP_MIN
