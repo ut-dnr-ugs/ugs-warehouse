@@ -122,7 +122,7 @@ raster must already carry its CRS. `GEOLMAP_SOURCES_PREFIX` overrides the object
 publishes `{"schema","topic"}` to the **`ugs-warehouse-ingest`** topic on every prod
 `_current` promote (when `NOTIFY_WAREHOUSE=1`). The warehouse `ugs-warehouse-service`
 (`service/main.py`) is the Pub/Sub **push** target — it ingests that one topic, and
-**acks+skips** any schema not in `MART_SCHEMAS` (e.g. `gwportal`, separate DB).
+**acks+skips** any schema not in `MART_SCHEMAS` (e.g. `public` or any non-mart schema).
 
 **What cloudbuild already does** — the `wire-pubsub` step (idempotent, `allowFailure`)
 creates the topic, grabs the service URL, grants `run.invoker` to `$RUNTIME_SA`, and
