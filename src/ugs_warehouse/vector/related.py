@@ -43,6 +43,7 @@ import os
 import re
 import sys
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from ..core import config, gcs, identifiers, stac
@@ -314,11 +315,21 @@ def _attach_ducklake_checked(con) -> str:
     return ducklake.attach(con)
 
 
+@contextmanager
+def _ducklake_temp_dir(con, tmp: str):
+    """Point DuckDB spill files at `tmp` for the duration of a sort, then reset before `tmp` vanishes."""
+    con.execute(f"SET temp_directory = {_q(tmp)};")
+    try:
+        yield
+    finally:
+        con.execute("RESET temp_directory;")
+
+
 def _copy_summary_query(con, select: str, first: str, tmp: str, backend: Backend) -> None:
     if backend == "ducklake":
         con.execute("SET TimeZone = 'UTC';")
-        con.execute(f"SET temp_directory = {_q(tmp)};")
-        con.execute(f"COPY ({select}) TO '{first}' (FORMAT PARQUET, COMPRESSION ZSTD)")
+        with _ducklake_temp_dir(con, tmp):
+            con.execute(f"COPY ({select}) TO '{first}' (FORMAT PARQUET, COMPRESSION ZSTD)")
     else:
         con.execute(
             f"COPY (SELECT * FROM postgres_query({_q(source.PG_ALIAS)}, {_q(select)})) "
@@ -359,8 +370,6 @@ def _materialize_child(con, child_topic: str, schema: str, display: str | None,
             _attach_ducklake_checked(con)
         with tempfile.TemporaryDirectory() as tmp:
             local = os.path.join(tmp, f"{table}.parquet")
-            if backend == "ducklake":
-                con.execute(f"SET temp_directory = {_q(tmp)};")
             rows = (_rows_per_group(con, schema, table, backend=backend)
                     if backend == "ducklake" else _rows_per_group(con, schema, table))
             types, order, text = (_layout(con, schema, table, rel, backend=backend)
@@ -369,10 +378,11 @@ def _materialize_child(con, child_topic: str, schema: str, display: str | None,
                       if backend == "ducklake" else _child_select(schema, table, order, text))
             if backend == "ducklake":
                 con.execute("SET TimeZone = 'UTC';")
-                con.execute(
-                    f"COPY ({select}) TO '{local}' "
-                    f"(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE {rows})"
-                )
+                with _ducklake_temp_dir(con, tmp):
+                    con.execute(
+                        f"COPY ({select}) TO '{local}' "
+                        f"(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE {rows})"
+                    )
             else:
                 # postgres_query is one ordered stream and COPY keeps insertion order, so the sort holds.
                 con.execute(
