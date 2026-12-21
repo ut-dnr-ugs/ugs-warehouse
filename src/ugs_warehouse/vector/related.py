@@ -279,12 +279,17 @@ def _child_select(schema: str, table: str, order: list[str], text: frozenset[str
 
 def _rows_per_group(con, schema: str, table: str, backend: Backend = "postgres") -> int:
     """Rows per group near sink_archive's byte target, from the average JSON width of a sample.
-    JSON runs several times the zstd size, so groups land near 1-2 MB on disk."""
+    JSON runs several times the zstd size, so groups land near 1-2 MB on disk.
+
+    Uses `__ugs_row` (not a single-letter alias like `u`) because DuckDB binds unquoted names
+    case-insensitively to columns before table aliases — an eddy-covariance `U` wind column
+    would shadow `u` and make `to_json(u)` return NULL.
+    """
     sample = _child_select(schema, table, [], limit=_SAMPLE_ROWS, backend=backend)
     if backend == "ducklake":
-        row = con.execute(f"SELECT avg(len(to_json(u))) FROM ({sample}) u").fetchone()
+        row = con.execute(f"SELECT avg(len(to_json(__ugs_row))) FROM ({sample}) __ugs_row").fetchone()
     else:
-        row = con.execute("SELECT avg(len(to_json(u))) FROM postgres_query(?, ?) u",
+        row = con.execute("SELECT avg(len(to_json(__ugs_row))) FROM postgres_query(?, ?) __ugs_row",
                           [source.PG_ALIAS, sample]).fetchone()
     return _rows_for_width(float(row[0] or 0) if row else 0.0)
 
@@ -451,8 +456,10 @@ def _materialize_summary(con, child_topic: str, schema: str, display: str | None
                 return None
             # Sampling the width in Postgres would run the whole aggregate twice; the summary is
             # small, so measure it here and rewrite only when it spans more than one row group.
-            width = con.execute(f"SELECT avg(len(to_json(u))) FROM (SELECT * FROM read_parquet('{first}') "
-                                f"LIMIT {_SAMPLE_ROWS}) u").fetchone()
+            width = con.execute(
+                f"SELECT avg(len(to_json(__ugs_row))) FROM (SELECT * FROM read_parquet('{first}') "
+                f"LIMIT {_SAMPLE_ROWS}) __ugs_row"
+            ).fetchone()
             rows = _rows_for_width(float(width[0] or 0) if width else 0.0)
             if days <= rows:
                 upload_path = first

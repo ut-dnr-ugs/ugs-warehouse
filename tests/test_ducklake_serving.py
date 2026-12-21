@@ -328,5 +328,29 @@ def test_related_resolve_end_to_end_with_ducklake_child(tmp_path, monkeypatch):
     assert out["assets"]["ufn_readings_daily"]["table:row_count"] == 3
 
 
+def test_rows_per_group_does_not_collide_with_column_named_u(tmp_path, monkeypatch):
+    """Eddy-covariance tables have a wind-vector column `U`; row width alias must not collide."""
+    db_path = tmp_path / "wind.duckdb"
+    con_init = duckdb.connect(db_path.as_posix())
+    con_init.execute("CREATE SCHEMA ufn")
+    con_init.execute(
+        "CREATE TABLE ufn.wind (site_id VARCHAR, U DOUBLE, payload VARCHAR)"
+    )
+    con_init.execute("INSERT INTO ufn.wind VALUES ('bluff', NULL, repeat('x', 4000))")
+    con_init.close()
+
+    monkeypatch.setattr(ducklake, "CATALOG_DSN", "host=localhost dbname=test")
+    monkeypatch.setattr(ducklake, "attach", _attach_local(db_path))
+
+    con = duckdb.connect()
+    try:
+        ducklake.attach(con)
+        rg = related._rows_per_group(con, "ufn", "wind", backend="ducklake")
+        # Wide ~4 KB row must size to ~2000 rows, NOT fall back to ROW_GROUP_MAX (122880).
+        assert rg < 5000
+    finally:
+        con.close()
+
+
 def test_ufn_schema_present_in_ducklake_schemas():
     assert "ufn" in topics.DUCKLAKE_SCHEMAS
