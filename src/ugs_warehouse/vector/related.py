@@ -12,10 +12,11 @@ reads that registry per topic and emits two well-known vocabularies onto the top
     Placed on the asset that is the FK *source*. Not declared in stac_extensions (no schema to
     resolve) — a prefixed extra field is spec-legal without it.
   * STAC Table extension `table:columns` — standard column description for the related Parquet.
-  * A daily summary of a time-series child (`{child}_daily`): one row per parent and day, the mean
-    of each measured column, and `n_records`. A popup or chart reads this small file; the raw child
-    stays for downloads. Written when the child has a timestamp and at least `_SUMMARY_MIN_RATIO`
-    rows per parent-day, so the summary is truly smaller.
+  * A daily summary of an opted-in time-series child (`{child}_daily`): one row per parent and day,
+    the mean of each declared measure column, and `n_records`. A popup or chart reads this small
+    file; the raw child stays for downloads. Children opt in explicitly via `DAILY_SUMMARIES` so
+    non-time-series tables never publish unintended rollups, and the summary still requires at least
+    `_SUMMARY_MIN_RATIO` rows per parent-day so it is truly smaller.
 
 A foreign key is declared on the CHILD pointing at the parent (`targetDomainTopic`). So for a topic
 T being ingested we resolve, symmetrically by whether the other end is spatial:
@@ -37,6 +38,7 @@ parent ingest (matches `source.read_metadata`).
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
 import re
@@ -50,10 +52,42 @@ PARQUET_MIME = config.PARQUET_MIME
 _GEOM_RE = re.compile(r"geometr|geography", re.IGNORECASE)
 _TIME_RE = re.compile(r"^(date|timestamp)", re.IGNORECASE)
 _SAMPLE_ROWS = 20_000
-_MEASURE_RE = re.compile(r"^(DECIMAL|NUMERIC|DOUBLE|FLOAT|REAL)", re.IGNORECASE)   # integers are ids/codes, not measures
 _SUMMARY_MIN_RATIO = 2
 SUMMARY_SUFFIX = "_daily"
 COUNT_COLUMN = "n_records"
+
+
+@dataclass(frozen=True)
+class DailySummarySpec:
+    """Explicit opt-in for publishing a `{child}_daily` daily-mean rollup asset.
+
+    Kept declarative rather than inferred from column types so non-time-series tables with ETL
+    timestamps (e.g. `loaddate`) or Esri `NUMERIC(38,8)` IDs never silently publish invalid AVG()
+    rollups, and additive series that require SUM instead of AVG are never mis-aggregated.
+    """
+
+    time_column: str
+    measures: tuple[str, ...]
+    method: str = "mean"
+
+
+DAILY_SUMMARIES: dict[str, DailySummarySpec] = {
+    "gw_reading": DailySummarySpec(
+        time_column="readingdate",
+        measures=(
+            "measuredlevel",
+            "temperature",
+            "measureddtw",
+            "driftcorrection",
+            "waterelevation",
+            "conductivity",
+        ),
+    ),
+    "gw_flow": DailySummarySpec(
+        time_column="flowdate",
+        measures=("discharge",),
+    ),
+}
 
 
 def _q(s: str) -> str:
@@ -266,23 +300,30 @@ def _materialize_child(con, child_topic: str, schema: str, display: str | None,
 
 
 def _materialize_summary(con, child_topic: str, schema: str, display: str | None,
-                         rel: dict, business_schema: dict, parent_stem: str) -> dict | None:
-    """The daily summary of a time-series child as a related STAC asset, or None when the child
-    has no timestamp, no measures, or too few rows per parent-day for a summary to be smaller."""
+                         rel: dict, parent_stem: str) -> dict | None:
+    """The daily summary of an opted-in time-series child as a related STAC asset, or None when
+    the child is not opted in via `DAILY_SUMMARIES`, its configured columns/FK are incomplete, or
+    there are too few rows per parent-day for a summary to be smaller."""
+    spec = DAILY_SUMMARIES.get(child_topic)
+    if spec is None:
+        return None
     table = f"{child_topic}_current"
     key = f"{child_topic}{SUMMARY_SUFFIX}"
     path = f"{config.ARCHIVE_PREFIX}/{parent_stem}/related/{key}.parquet"
     try:
         identifiers.require_identifier("related schema", schema)
         identifiers.require_identifier("related child_topic", child_topic)
-        types, order, text = _layout(con, schema, table, rel)
-        keys = [c for c in _cols(rel, "source") if c in types]
-        when = next((c for c in order if c not in keys), None)
-        # A DATE child is already daily; only a timestamp has days to fold.
-        if not keys or not when or not str(types[when]).upper().startswith("TIMESTAMP"):
+        types, _order, text = _layout(con, schema, table, rel)
+        fk_cols = _cols(rel, "source")
+        keys = [c for c in fk_cols if c in types]
+        if not keys or len(keys) != len(fk_cols):
             return None
-        measures = [c for c, t in types.items()
-                    if c not in keys and c != when and c != COUNT_COLUMN and _MEASURE_RE.match(t)]
+        when = spec.time_column
+        # A DATE child is already daily; only a timestamp has days to fold.
+        if when not in types or not str(types[when]).upper().startswith("TIMESTAMP"):
+            return None
+        measures = [c for c in spec.measures
+                    if c in types and c not in keys and c != when and c != COUNT_COLUMN]
         if not measures:
             return None
         with tempfile.TemporaryDirectory() as tmp:
@@ -323,7 +364,7 @@ def _materialize_summary(con, child_topic: str, schema: str, display: str | None
         "description": (f"One row per {', '.join(keys)} and day: the mean of each measured column and "
                         f"{COUNT_COLUMN}, the readings in that day. The full readings are in "
                         f"`{child_topic}`."),
-        "ugs:summary": {"of": child_topic, "period": "P1D", "method": "mean",
+        "ugs:summary": {"of": child_topic, "period": "P1D", "method": spec.method,
                         "count_column": COUNT_COLUMN},
         "table:row_count": int(days),
         **stac.file_fields(meta),
@@ -412,8 +453,7 @@ def _add_child(con, topic: Topic, stem: str, result: dict, row: tuple) -> None:
                                business_schema, stem)
     if asset:
         result["assets"][child_topic] = asset
-        summary = _materialize_summary(con, child_topic, tgt_schema, display, rel,
-                                       business_schema, stem)
+        summary = _materialize_summary(con, child_topic, tgt_schema, display, rel, stem)
         if summary:
             result["assets"][child_topic + SUMMARY_SUFFIX] = summary
 

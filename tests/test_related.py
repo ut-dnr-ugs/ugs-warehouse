@@ -391,7 +391,8 @@ def test_rows_per_group_targets_archive_bytes():
 _GW_REL = {"sourceColumn": "monitoring_locationid", "targetDomainTopic": "gw_wells",
            "targetColumn": "monitoring_locationid"}
 _GW_TYPES = {"monitoring_locationid": "VARCHAR", "readingdate": "TIMESTAMP", "objectid": "INTEGER",
-             "measureddtw": "DECIMAL(38,8)", "temperature": "DOUBLE", "note": "VARCHAR"}
+             "measureddtw": "DECIMAL(38,8)", "temperature": "DOUBLE",
+             "typeid": "NUMERIC(38,8)", "note": "VARCHAR"}
 
 
 def test_summary_select_means_measures_per_parent_day():
@@ -405,11 +406,11 @@ def test_summary_select_means_measures_per_parent_day():
         'ORDER BY "monitoring_locationid" COLLATE "C", date_trunc(\'day\', "readingdate")::date')
 
 
-def test_measure_re_matches_numeric_and_case_insensitive():
-    for typ in ["DECIMAL(10,2)", "decimal", "NUMERIC", "numeric(8,2)", "DOUBLE", "double precision", "FLOAT", "REAL"]:
-        assert related._MEASURE_RE.match(typ)
-    for non_measure in ["INTEGER", "BIGINT", "VARCHAR", "TEXT", "DATE", "TIMESTAMP"]:
-        assert not related._MEASURE_RE.match(non_measure)
+def test_daily_summaries_explicit_opt_in_registry():
+    assert set(related.DAILY_SUMMARIES) >= {"gw_reading", "gw_flow"}
+    assert related.DAILY_SUMMARIES["gw_reading"].time_column == "readingdate"
+    assert related.DAILY_SUMMARIES["gw_flow"].time_column == "flowdate"
+    assert related.DAILY_SUMMARIES["gw_flow"].measures == ("discharge",)
 
 
 class _SummaryCon:
@@ -437,15 +438,14 @@ class _SummaryCon:
         return self._last
 
 
-def _summary(monkeypatch, types, con, bs=None):
+def _summary(monkeypatch, types, con, *, child_topic="gw_reading", rel=_GW_REL):
     monkeypatch.setattr(related, "_layout", lambda c, s, t, r: (
         types, related._sort_columns(r, types),
         frozenset(c for c in related._sort_columns(r, types) if related._is_text(types[c]))))
     uploads = []
     monkeypatch.setattr(related.gcs, "upload", lambda local, path, **k: uploads.append((local, path)) or {})
     monkeypatch.setattr(related.stac, "file_fields", lambda meta: {})
-    bs = bs or {"monitoring_locationid": {"type": "TEXT"}, "readingdate": {"type": "TIMESTAMP"}}
-    asset = related._materialize_summary(con, "gw_reading", "gw", "Readings", _GW_REL, bs, "gw_wells")
+    asset = related._materialize_summary(con, child_topic, "gw", "Readings", rel, "gw_wells")
     return asset, uploads
 
 
@@ -458,9 +458,9 @@ def test_materialize_summary_writes_daily_means(monkeypatch):
     assert len(copies) == 1
     assert uploads[0][0].endswith(".first.parquet")
     copy = copies[0]
-    # Decimal and double columns are measures; integer ids and text are not.
+    # Only declared measures are averaged; unconfigured NUMERIC IDs, integers, and text are excluded.
     assert 'avg("measureddtw")' in copy and 'avg("temperature")' in copy
-    assert "objectid" not in copy and "note" not in copy
+    assert "typeid" not in copy and "objectid" not in copy and "note" not in copy
     assert asset["roles"] == ["data", "related"]
     assert asset["table:row_count"] == 100
     assert asset["ugs:summary"] == {"of": "gw_reading", "period": "P1D", "method": "mean",
@@ -469,10 +469,25 @@ def test_materialize_summary_writes_daily_means(monkeypatch):
     assert [(c["name"], c["type"]) for c in asset["table:columns"]] == [
         ("monitoring_locationid", "string"),
         ("readingdate", "date"),
-        ("measureddtw", "number"),
         ("temperature", "number"),
+        ("measureddtw", "number"),
         ("n_records", "integer"),
     ]
+
+
+def test_materialize_summary_skips_unconfigured_children(monkeypatch):
+    con = _SummaryCon(days=100, records=2400)
+    asset, uploads = _summary(monkeypatch, _GW_TYPES, con, child_topic="gw_notes")
+    assert asset is None and uploads == [] and con.sql == []
+
+
+def test_materialize_summary_skips_stale_composite_fk(monkeypatch):
+    rel = {"sourceColumns": ["monitoring_locationid", "missing_col"],
+           "targetDomainTopic": "gw_wells",
+           "targetColumns": ["monitoring_locationid", "missing_col"]}
+    con = _SummaryCon(days=100, records=2400)
+    asset, uploads = _summary(monkeypatch, _GW_TYPES, con, rel=rel)
+    assert asset is None and uploads == [] and con.sql == []
 
 
 def test_materialize_summary_handles_lowercase_timestamp_type(monkeypatch):
@@ -498,7 +513,7 @@ def test_materialize_summary_rewrites_and_unlinks_when_multi_row_group(monkeypat
     monkeypatch.setattr(related.gcs, "upload", fake_upload)
     monkeypatch.setattr(related.stac, "file_fields", lambda meta: {})
 
-    asset = related._materialize_summary(con, "gw_reading", "gw", "Readings", _GW_REL, {}, "gw_wells")
+    asset = related._materialize_summary(con, "gw_reading", "gw", "Readings", _GW_REL, "gw_wells")
     copies = [s for s in con.sql if s.startswith("COPY")]
     assert len(copies) == 2
     assert seen_first_exists == [False]
@@ -519,8 +534,7 @@ def test_materialize_summary_skips_daily_or_unmeasured_children(monkeypatch):
     no_measures = {"monitoring_locationid": "VARCHAR", "readingdate": "TIMESTAMP", "objectid": "INTEGER"}
     assert _summary(monkeypatch, no_measures, _SummaryCon(1, 99))[0] is None
     no_time = {"monitoring_locationid": "VARCHAR", "measureddtw": "DOUBLE"}
-    assert _summary(monkeypatch, no_time, _SummaryCon(1, 99),
-                    bs={"monitoring_locationid": {"type": "TEXT"}})[0] is None
+    assert _summary(monkeypatch, no_time, _SummaryCon(1, 99))[0] is None
 
 
 def test_resolve_adds_the_summary_next_to_its_child(monkeypatch):

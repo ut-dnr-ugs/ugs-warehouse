@@ -90,9 +90,10 @@ Item's `data` asset. This one is from the unit polygons of OFR-784DM (Mills Junc
 
 The viewer uses it to show a clicked feature's related rows.
 
-When a related child is a dense time series (has a timestamp column, measured numeric columns, and at
-least two rows per parent-day), the pipeline also publishes a daily-mean rollup asset (`{child}_daily`)
-carrying `ugs:summary` alongside `ugs:foreign_keys` and `table:row_count`:
+When a related time-series child is explicitly opted into daily summaries (via `DAILY_SUMMARIES` in
+`src/ugs_warehouse/vector/related.py`) and has at least two rows per parent-day, the pipeline also
+publishes a daily-mean rollup asset (`{child}_daily`) carrying `ugs:summary` alongside
+`ugs:foreign_keys` and `table:row_count`:
 
 ```json
 "ugs:summary": {
@@ -105,11 +106,14 @@ carrying `ugs:summary` alongside `ugs:foreign_keys` and `table:row_count`:
 
 - `of`: asset key of the raw child table this asset summarizes.
 - `period`: ISO 8601 aggregation duration (`P1D` for daily).
-- `method`: aggregation applied to each measured column (`mean`).
+- `method`: aggregation applied to each declared measure column (`mean`).
 - `count_column`: integer column holding the number of source rows folded into each summary row.
 
-Clients use `ugs:summary` to pick the small rollup for charts/popups while keeping the raw child asset
-for full-resolution downloads.
+Daily summaries are opt-in rather than type-inferred so non-time-series tables with ETL timestamps
+or numeric IDs never publish invalid averages. To opt a new time-series child in, add a
+`DailySummarySpec(time_column=..., measures=(...))` entry for its `domain_topic` in
+`DAILY_SUMMARIES` (`src/ugs_warehouse/vector/related.py`). Clients use `ugs:summary` to pick the
+small rollup for charts/popups while keeping the raw child asset for full-resolution downloads.
 
 ### Where relationships come from
 
