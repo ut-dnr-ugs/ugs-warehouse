@@ -466,8 +466,20 @@ def test_materialize_summary_writes_daily_means(monkeypatch):
     assert asset["ugs:summary"] == {"of": "gw_reading", "period": "P1D", "method": "mean",
                                     "count_column": "n_records"}
     assert asset["ugs:foreign_keys"][0]["fields"] == ["monitoring_locationid"]
-    assert [c["name"] for c in asset["table:columns"]] == [
-        "monitoring_locationid", "readingdate", "measureddtw", "temperature", "n_records"]
+    assert [(c["name"], c["type"]) for c in asset["table:columns"]] == [
+        ("monitoring_locationid", "string"),
+        ("readingdate", "date"),
+        ("measureddtw", "number"),
+        ("temperature", "number"),
+        ("n_records", "integer"),
+    ]
+
+
+def test_materialize_summary_handles_lowercase_timestamp_type(monkeypatch):
+    lower_types = {**_GW_TYPES, "readingdate": "timestamp without time zone"}
+    asset, _ = _summary(monkeypatch, lower_types, _SummaryCon(days=100, records=2400))
+    assert asset is not None
+    assert asset["table:row_count"] == 100
 
 
 def test_materialize_summary_rewrites_and_unlinks_when_multi_row_group(monkeypatch):

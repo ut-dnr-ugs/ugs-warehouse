@@ -279,7 +279,7 @@ def _materialize_summary(con, child_topic: str, schema: str, display: str | None
         keys = [c for c in _cols(rel, "source") if c in types]
         when = next((c for c in order if c not in keys), None)
         # A DATE child is already daily; only a timestamp has days to fold.
-        if not keys or not when or not types[when].startswith("TIMESTAMP"):
+        if not keys or not when or not str(types[when]).upper().startswith("TIMESTAMP"):
             return None
         measures = [c for c, t in types.items()
                     if c not in keys and c != when and c != COUNT_COLUMN and _MEASURE_RE.match(t)]
@@ -332,10 +332,10 @@ def _materialize_summary(con, child_topic: str, schema: str, display: str | None
     if fk:
         asset["ugs:foreign_keys"] = [fk]
     asset["table:columns"] = (
-        [{"name": c, "type": types[c]} for c in keys]
-        + [{"name": when, "type": "DATE"}]
-        + [{"name": c, "type": "DOUBLE", "description": f"Daily mean of {c}"} for c in measures]
-        + [{"name": COUNT_COLUMN, "type": "INTEGER", "description": "Readings in the day"}])
+        [{"name": c, "type": stac.table_type(types[c])} for c in keys]
+        + [{"name": when, "type": "date"}]
+        + [{"name": c, "type": "number", "description": f"Daily mean of {c}"} for c in measures]
+        + [{"name": COUNT_COLUMN, "type": "integer", "description": "Readings in the day"}])
     return asset
 
 
