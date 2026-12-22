@@ -41,7 +41,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import sys
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -240,21 +239,21 @@ def _catalog_alias(backend: Backend) -> str:
 
 
 def _ducklake_child_exists(con, schema: str, child_topic: str) -> bool:
-    """True when `child_topic` lives in a Lane B DuckLake schema (`DUCKLAKE_SCHEMAS`)."""
+    """True when `child_topic` lives in a Lane B DuckLake schema (`DUCKLAKE_SCHEMAS`).
+
+    When DuckLake is configured (`CATALOG_DSN` set), attach/query errors propagate instead of
+    silently falling back to Postgres so a DuckLake outage surfaces directly rather than as a
+    misleading missing `_current` table.
+    """
     if schema not in DUCKLAKE_SCHEMAS or not ducklake.CATALOG_DSN:
         return False
-    try:
-        alias = ducklake.attach(con)
-        row = con.execute(
-            "SELECT 1 FROM information_schema.tables "
-            "WHERE table_catalog = ? AND table_schema = ? AND table_name = ?",
-            [alias, schema, child_topic],
-        ).fetchone()
-        return row is not None
-    except Exception as e:  # noqa: BLE001 — fall back to Postgres lookup when DuckLake isn't attached
-        print(f"related: DuckLake lookup for {schema}.{child_topic} failed ({e}); falling back to Postgres",
-              file=sys.stderr)
-        return False
+    alias = ducklake.attach(con)
+    row = con.execute(
+        "SELECT 1 FROM information_schema.tables "
+        "WHERE table_catalog = ? AND table_schema = ? AND table_name = ?",
+        [alias, schema, child_topic],
+    ).fetchone()
+    return row is not None
 
 
 def _child_select(schema: str, table: str, order: list[str], text: frozenset[str] = frozenset(),
@@ -375,12 +374,9 @@ def _materialize_child(con, child_topic: str, schema: str, display: str | None,
             _attach_ducklake_checked(con)
         with tempfile.TemporaryDirectory() as tmp:
             local = os.path.join(tmp, f"{table}.parquet")
-            rows = (_rows_per_group(con, schema, table, backend=backend)
-                    if backend == "ducklake" else _rows_per_group(con, schema, table))
-            types, order, text = (_layout(con, schema, table, rel, backend=backend)
-                                  if backend == "ducklake" else _layout(con, schema, table, rel))
-            select = (_child_select(schema, table, order, text, backend=backend)
-                      if backend == "ducklake" else _child_select(schema, table, order, text))
+            rows = _rows_per_group(con, schema, table, backend=backend)
+            types, order, text = _layout(con, schema, table, rel, backend=backend)
+            select = _child_select(schema, table, order, text, backend=backend)
             if backend == "ducklake":
                 con.execute("SET TimeZone = 'UTC';")
                 with _ducklake_temp_dir(con, tmp):
@@ -431,8 +427,7 @@ def _materialize_summary(con, child_topic: str, schema: str, display: str | None
         identifiers.require_identifier("related child_topic", child_topic)
         if backend == "ducklake":
             _attach_ducklake_checked(con)
-        types, _order, text = (_layout(con, schema, table, rel, backend=backend)
-                               if backend == "ducklake" else _layout(con, schema, table, rel))
+        types, _order, text = _layout(con, schema, table, rel, backend=backend)
         fk_cols = _cols(rel, "source")
         keys = [c for c in fk_cols if c in types]
         if not keys or len(keys) != len(fk_cols):
@@ -510,13 +505,8 @@ def _add_lookup(con, result: dict, target: str, meta: dict, rel: dict, stem: str
         lookup_backend: Backend = (
             "ducklake" if _ducklake_child_exists(con, meta["schema"], target) else "postgres"
         )
-        asset = (
-            _materialize_child(con, target, meta["schema"], meta["display"],
-                               inv, meta["business_schema"], stem, backend="ducklake")
-            if lookup_backend == "ducklake"
-            else _materialize_child(con, target, meta["schema"], meta["display"],
-                                    inv, meta["business_schema"], stem)
-        )
+        asset = _materialize_child(con, target, meta["schema"], meta["display"],
+                                   inv, meta["business_schema"], stem, backend=lookup_backend)
         if asset:
             result["assets"][target] = asset
 
@@ -576,21 +566,12 @@ def _add_child(con, topic: Topic, stem: str, result: dict, row: tuple) -> None:
         result["links"].append(_related_link(child_topic, tgt_schema, display))
         return
     child_backend: Backend = "ducklake" if _ducklake_child_exists(con, tgt_schema, child_topic) else "postgres"
-    asset = (
-        _materialize_child(con, child_topic, tgt_schema, display, rel,
-                           business_schema, stem, backend="ducklake")
-        if child_backend == "ducklake"
-        else _materialize_child(con, child_topic, tgt_schema, display, rel,
-                                business_schema, stem)
-    )
+    asset = _materialize_child(con, child_topic, tgt_schema, display, rel,
+                               business_schema, stem, backend=child_backend)
     if asset:
         result["assets"][child_topic] = asset
-        summary = (
-            _materialize_summary(con, child_topic, tgt_schema, display, rel, stem,
-                                 backend="ducklake")
-            if child_backend == "ducklake"
-            else _materialize_summary(con, child_topic, tgt_schema, display, rel, stem)
-        )
+        summary = _materialize_summary(con, child_topic, tgt_schema, display, rel, stem,
+                                       backend=child_backend)
         if summary:
             result["assets"][child_topic + SUMMARY_SUFFIX] = summary
 

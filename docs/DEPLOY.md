@@ -97,6 +97,7 @@ gcloud run jobs executions list --job=ugs-warehouse-ingest --region=$REGION --pr
 
 Per-topic instead of `--all`: override args at execute time —
 `... execute ugs-warehouse-ingest --args=--topic,hazards.surfacefaultrupture_current ...`
+(or `ducklake:ufn.ufn_stations` for a Lane B DuckLake table in `DUCKLAKE_SCHEMAS`).
 
 ### Geolmap Harvest Job (Publications)
 ```bash
@@ -119,10 +120,11 @@ raster must already carry its CRS. `GEOLMAP_SOURCES_PREFIX` overrides the object
 > (need GCP perms), then a build to self-provision.
 
 **Contract:** dataELT [`publish.sh` #418](https://github.com/UGS-GIO/dataELT/pull/418)
-publishes `{"schema","topic"}` to the **`ugs-warehouse-ingest`** topic on every prod
-`_current` promote (when `NOTIFY_WAREHOUSE=1`). The warehouse `ugs-warehouse-service`
-(`service/main.py`) is the Pub/Sub **push** target — it ingests that one topic, and
-**acks+skips** any schema not in `MART_SCHEMAS` (e.g. `gwportal`, separate DB).
+publishes `{"schema","topic"}` (or `{"schema","topic","backend":"ducklake"}` for Lane B
+DuckLake feeds) to the **`ugs-warehouse-ingest`** topic on every prod promote (when
+`NOTIFY_WAREHOUSE=1`). The warehouse `ugs-warehouse-service` (`service/main.py`) is the
+Pub/Sub **push** target — it ingests that one topic, and **acks+skips** any schema not in
+`MART_SCHEMAS` (Postgres) or `DUCKLAKE_SCHEMAS` (DuckLake).
 
 **What cloudbuild already does** — the `wire-pubsub` step (idempotent, `allowFailure`)
 creates the topic, grabs the service URL, grants `run.invoker` to `$RUNTIME_SA`, and

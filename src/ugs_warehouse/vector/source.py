@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 
 import duckdb
@@ -102,12 +103,25 @@ def _scan_chunks(con: duckdb.DuckDBPyConnection, rel: str, select_list: str) -> 
     return chunks
 
 
+_CRS_EPSG_RE = re.compile(r"EPSG:(\d+)", re.IGNORECASE)
+
+
+def _epsg_from_geom_type(col_type: str) -> int:
+    """Extract EPSG code from a DuckDB parameterized geometry type, or 0 if unstamped."""
+    t = str(col_type).upper()
+    if "OGC:CRS84" in t or "CRS84" in t:
+        return 4326
+    m = _CRS_EPSG_RE.search(t)
+    return int(m.group(1)) if m else 0
+
+
 def _stream_ducklake(topic: Topic) -> tuple[duckdb.DuckDBPyConnection, str]:
     """Stream a Lane B DuckLake spatial table through `transform.materialize`.
 
-    DuckLake tables written by `dataELT/timeseries` already store EPSG:4326 WGS84 geometry.
-    Hydrating via `ST_AsBinary` feeds the exact same Hilbert-sort + `feature_id` pipeline as
-    Postgres without duplicating any transform or sink code.
+    Preserves `transform.py`'s `target_epsg = 0` fail-loud guard: reads an explicit `target_epsg`
+    column when present, falls back to the CRS parameter on DuckDB's `GEOMETRY(...)` type if
+    present, and emits `0` when neither is stamped so unstamped geometry never silently passes as
+    WGS84.
     """
     from . import transform
 
@@ -120,15 +134,22 @@ def _stream_ducklake(topic: Topic) -> tuple[duckdb.DuckDBPyConnection, str]:
         alias = ducklake.attach(con)
         rel = f'{alias}."{topic.schema}"."{topic.layer}"'
         cols = [(r[0], r[1]) for r in con.execute(f"DESCRIBE SELECT * FROM {rel}").fetchall()]
+        col_types = dict(cols)
         geom_col = _geom_column(cols)
+        has_target_epsg = "target_epsg" in col_types
         other = [c for c, _ in cols if c not in (geom_col, "target_epsg")]
         for c in (*other, geom_col):
             identifiers.require_identifier(f"column in {topic.fqn}", c)
         other_sql = ", ".join(f'"{c}"' for c in other)
         prefix = f"{other_sql}, " if other_sql else ""
+        epsg_expr = (
+            'COALESCE(CAST("target_epsg" AS INTEGER), 0) AS target_epsg'
+            if has_target_epsg
+            else f"{_epsg_from_geom_type(col_types[geom_col])} AS target_epsg"
+        )
         subq = (
             f'(SELECT {prefix}ST_AsBinary("{geom_col}") AS geom_wkb, '
-            f'4326 AS target_epsg FROM {rel})'
+            f'{epsg_expr} FROM {rel})'
         )
         return con, transform.materialize(con, [subq])
     except BaseException:
@@ -250,9 +271,11 @@ def read_metadata(topic: Topic) -> dict:
 def _discover_ducklake() -> list[Topic]:
     """Enumerate spatial Lane B tables in DUCKLAKE_SCHEMAS on the attached DuckLake catalog.
 
-    Only runs on public (`_current`) builds so review builds do not publish prod DuckLake tables
-    under `review/`. Non-spatial tables (e.g. `ufn_readings`) are skipped here and resolved as
-    related children via `related.py`.
+    Only runs on public (`_current`) builds when `DUCKLAKE_CATALOG_DSN` is configured so review
+    builds do not publish prod DuckLake tables under `review/`. Non-spatial tables (e.g.
+    `ufn_readings`) are skipped here and resolved as related children via `related.py`.
+    Attach/query errors propagate loudly so a DuckLake auth or DSN outage cannot let `--all`
+    exit 0 while silently dropping Lane B topics.
     """
     if not DUCKLAKE_SCHEMAS or TABLE_SUFFIX != "_current" or not ducklake.CATALOG_DSN:
         return []
@@ -268,9 +291,6 @@ def _discover_ducklake() -> list[Topic]:
             "ORDER BY table_schema, table_name",
             [alias, *DUCKLAKE_SCHEMAS],
         ).fetchall()
-    except Exception as e:  # noqa: BLE001 — DuckLake misconfig must not block Postgres discovery
-        print(f"discover: DuckLake sweep skipped — {e}", file=sys.stderr)
-        return []
     finally:
         con.close()
     out = []

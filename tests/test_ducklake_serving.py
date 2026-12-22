@@ -1,5 +1,5 @@
 """Tests for Lane B DuckLake serving: topics, discovery, streaming transform, sink skip, and
-related child + daily summary materialization (#51 / #703)."""
+related child + daily summary materialization."""
 from __future__ import annotations
 
 import datetime as dt
@@ -21,13 +21,13 @@ def _seed_ducklake_db(db_path: Path) -> None:
     con.execute(
         """
         CREATE TABLE ufn.ufn_stations AS
-        SELECT 'wellington' AS site_id, 'Wellington' AS name,
+        SELECT 'wellington' AS site_id, 'Wellington' AS name, 4326 AS target_epsg,
                ST_Point(-110.7312, 39.4447) AS geom
         UNION ALL
-        SELECT 'ogden-bay' AS site_id, 'Ogden Bay' AS name,
+        SELECT 'ogden-bay' AS site_id, 'Ogden Bay' AS name, 4326 AS target_epsg,
                ST_Point(-112.1761, 41.1789) AS geom
         UNION ALL
-        SELECT 'bluff' AS site_id, 'Bluff' AS name,
+        SELECT 'bluff' AS site_id, 'Bluff' AS name, 4326 AS target_epsg,
                NULL::GEOMETRY AS geom
         """
     )
@@ -348,6 +348,62 @@ def test_rows_per_group_does_not_collide_with_column_named_u(tmp_path, monkeypat
         rg = related._rows_per_group(con, "ufn", "wind", backend="ducklake")
         # Wide ~4 KB row must size to ~2000 rows, NOT fall back to ROW_GROUP_MAX (122880).
         assert rg < 5000
+    finally:
+        con.close()
+
+
+def test_stream_ducklake_fails_loud_on_unstamped_geometry_and_parses_crs(tmp_path, monkeypatch):
+    db_path = tmp_path / "crs.duckdb"
+    con_init = duckdb.connect(db_path.as_posix())
+    con_init.execute("INSTALL spatial; LOAD spatial;")
+    con_init.execute("CREATE SCHEMA ufn")
+    con_init.execute("CREATE TABLE ufn.unstamped AS SELECT 'a' AS id, ST_Point(-111.0, 40.0) AS geom")
+    con_init.execute(
+        "CREATE TABLE ufn.zero_epsg AS SELECT 'a' AS id, 0 AS target_epsg, ST_Point(-111.0, 40.0) AS geom"
+    )
+    con_init.execute(
+        "CREATE TABLE ufn.stamped AS SELECT 'a' AS id, 4326 AS target_epsg, ST_Point(-111.0, 40.0) AS geom"
+    )
+    con_init.close()
+
+    assert source._epsg_from_geom_type("GEOMETRY('OGC:CRS84')") == 4326
+    assert source._epsg_from_geom_type("GEOMETRY('EPSG:4326')") == 4326
+    assert source._epsg_from_geom_type("GEOMETRY('EPSG:26912')") == 26912
+    assert source._epsg_from_geom_type("GEOMETRY") == 0
+
+    monkeypatch.setattr(ducklake, "CATALOG_DSN", "host=localhost dbname=test")
+    monkeypatch.setattr(ducklake, "attach", _attach_local(db_path))
+
+    # Bare GEOMETRY with no target_epsg column must fail loud (SRID 0 guard).
+    with pytest.raises(duckdb.Error, match="SRID 0"):
+        source.stream_transformed(Topic(schema="ufn", layer="unstamped", backend="ducklake"))
+
+    # Explicit target_epsg = 0 must also fail loud.
+    with pytest.raises(duckdb.Error, match="SRID 0"):
+        source.stream_transformed(Topic(schema="ufn", layer="zero_epsg", backend="ducklake"))
+
+    # Explicit target_epsg = 4326 succeeds cleanly.
+    con, view = source.stream_transformed(Topic(schema="ufn", layer="stamped", backend="ducklake"))
+    try:
+        assert con.execute(f"SELECT count(*) FROM {view}").fetchone() == (1,)
+    finally:
+        con.close()
+
+
+def test_discover_and_related_propagate_ducklake_errors_when_configured(monkeypatch):
+    monkeypatch.setattr(ducklake, "CATALOG_DSN", "host=localhost dbname=test")
+    monkeypatch.setattr(ducklake, "attach", lambda con: (_ for _ in ()).throw(RuntimeError("auth failed")))
+    monkeypatch.setattr(source, "TABLE_SUFFIX", "_current")
+    monkeypatch.setattr(source, "DUCKLAKE_SCHEMAS", ("ufn",))
+    monkeypatch.setattr(related, "DUCKLAKE_SCHEMAS", ("ufn",))
+
+    with pytest.raises(RuntimeError, match="auth failed"):
+        source._discover_ducklake()
+
+    con = duckdb.connect()
+    try:
+        with pytest.raises(RuntimeError, match="auth failed"):
+            related._ducklake_child_exists(con, "ufn", "ufn_readings")
     finally:
         con.close()
 

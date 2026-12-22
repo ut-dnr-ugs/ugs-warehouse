@@ -27,7 +27,7 @@ MART_SCHEMAS: tuple[str, ...] = (
 )
 
 # Lane B schemas whose authoritative tables live in DuckLake (written by dbt-duckdb in dataELT)
-# rather than Postgres `*_current` tables (ugs-warehouse #51, #703).
+# rather than Postgres `*_current` tables.
 DUCKLAKE_SCHEMAS: tuple[str, ...] = ("ufn",)
 
 Backend = Literal["postgres", "ducklake"]
