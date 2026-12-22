@@ -437,14 +437,11 @@ def _materialize_summary(con, child_topic: str, schema: str, display: str | None
             _attach_ducklake_checked(con)
         types, _order, text = _layout(con, schema, table, rel, backend=backend)
         fk_cols = _cols(rel, "source")
-        keys = [c for c in fk_cols if c in types]
-        if not keys or len(keys) != len(fk_cols):
+        keys = [*fk_cols, *spec.group_by]
+        missing = [c for c in keys if c not in types]
+        if not fk_cols or missing:
+            print(f"[{parent_stem}] related '{key}' ({schema}.{table}) SKIP: key column(s) {missing} missing")
             return None
-        missing = [c for c in spec.group_by if c not in types]
-        if missing:
-            print(f"[{parent_stem}] related '{key}' ({schema}.{table}) SKIP: group column(s) {missing} missing")
-            return None
-        keys += [c for c in spec.group_by if c not in keys]
         when = spec.time_column
         # A DATE child is already daily; only a timestamp has days to fold.
         if when not in types or not str(types[when]).upper().startswith("TIMESTAMP"):
