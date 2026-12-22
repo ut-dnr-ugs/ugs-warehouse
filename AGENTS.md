@@ -15,10 +15,11 @@ uv lock                          # after any pyproject.toml dep change; images +
 ruff check src service scripts    # lint (line-length 100)
 python -m pytest tests/ -q        # hermetic: in-memory GCS + fake manifests/DB, no network
 
-# Manual ingest — dotted topic form schema.layer_current
+# Manual ingest — dotted topic form schema.layer_current (Postgres) or ducklake:schema.layer (Lane B)
 python -m ugs_warehouse.vector.ingest --topic hazards.hazards_qfaults_current
+python -m ugs_warehouse.vector.ingest --topic ducklake:ufn.ufn_stations --dry-run
 python -m ugs_warehouse.vector.ingest --topic emp.geothermal_kgra_current --dry-run
-python -m ugs_warehouse.vector.ingest --all      # runtime-discover every _current in MART_SCHEMAS
+python -m ugs_warehouse.vector.ingest --all      # runtime-discover every _current in MART_SCHEMAS + spatial tables in DUCKLAKE_SCHEMAS
 
 python -m scripts.bootstrap_catalog        # idempotent: ATTACH DuckLake + create schemas
 
@@ -32,7 +33,7 @@ uvicorn service.main:app --host 0.0.0.0 --port 8080
 
 - **Both producers emit through `core/`** (`config`, `gcs`, `stac`). One item builder, one catalog.
 - **Source → transform contract.** `source.read()` returns a pyarrow Table where geom is `geom_wkb` BLOB (server-side `ST_AsBinary`) and each row carries `target_epsg` (the CRS the WKB is in) and `source_epsg` (upstream provenance only). `transform.run()` hydrates `geom_wkb` to DuckDB `GEOMETRY`, reprojects `target_epsg → 4326` only if needed, adds `h3_r9`, and sorts by `ST_Hilbert(centroid)` for row-group pruning. A new source backend MUST emit the same shape.
-- **Topics are not hard-coded.** `Topic` is `{schema, layer}` (`topics.py`); `discover()` scans `MART_SCHEMAS` at runtime. A new upstream `_current` needs zero config here.
+- **Topics are not hard-coded.** `Topic` is `{schema, layer, backend}` (`topics.py`); `discover()` scans `MART_SCHEMAS` (Postgres `*_current`) and `DUCKLAKE_SCHEMAS` (spatial Lane B DuckLake tables, e.g. `ufn`) at runtime. Lane B DuckLake topics skip `sink_ducklake` on ingest and `drop_table` on retire so the warehouse never overwrites or drops `dataELT`-owned tables.
 - **Sinks are isolated.** Each sink runs in its own try/except; one failure logs, sets `rc=1`, and never stops the others. The Cloud Run handler acks Pub/Sub even on `rc!=0` to avoid retry storms; the next publish recovers.
 - **The catalog derives from truth.** Sinks write items via `core.stac.write_item()`; `core.stac.refresh_catalog()` rebuilds root `catalog.json` + every group/series index from what's in GCS (pubs ingest writes each publication's `collection.json`). Never hand-edit catalog JSON. Keep the pure builders in `core/stac.py` (`build_item`, `build_collection`, `_group_items`, `_collection_doc`, `_subcatalog_doc`, `_root_doc`) side-effect free.
 - **DuckLake metadata is pinned** to `DUCKLAKE_METADATA_SCHEMA` (default `ducklake_catalog`) so it never lands in `public`. `sink_ducklake` does `CREATE OR REPLACE TABLE`; DuckLake snapshots keep prior versions readable.
