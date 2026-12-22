@@ -45,8 +45,8 @@ def _seed_ducklake_db(db_path: Path) -> None:
         )
         """
     )
-    # 3 readings per day across 2 days for wellington, plus 2 readings on 1 day for ogden-bay
-    # (ratio > 2.0 so daily summary materializes).
+    # 3 readings per day across 2 days for wellington, plus 2 readings on 1 day for each of
+    # ogden-bay's two loggers (ratio > 2.0 so daily summary materializes).
     rows = [
         ("wellington", "flux_csformat", dt.datetime(2026, 7, 1, 0, 30, tzinfo=dt.timezone.utc),
          dt.datetime(2026, 6, 30, 17, 30), 1.0, 10.0, 0, 180.0),
@@ -62,6 +62,10 @@ def _seed_ducklake_db(db_path: Path) -> None:
          dt.datetime(2026, 6, 30, 23, 0), 10.0, 100.0, 0, 270.0),
         ("ogden-bay", "flux_csformat", dt.datetime(2026, 7, 1, 12, 0, tzinfo=dt.timezone.utc),
          dt.datetime(2026, 7, 1, 5, 0), 20.0, 200.0, 0, 280.0),
+        ("ogden-bay", "flux_csformat-2", dt.datetime(2026, 7, 1, 6, 0, tzinfo=dt.timezone.utc),
+         dt.datetime(2026, 6, 30, 23, 0), 50.0, 500.0, 0, 270.0),
+        ("ogden-bay", "flux_csformat-2", dt.datetime(2026, 7, 1, 12, 0, tzinfo=dt.timezone.utc),
+         dt.datetime(2026, 7, 1, 5, 0), 70.0, 700.0, 0, 280.0),
     ]
     con.executemany("INSERT INTO ufn.ufn_readings VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
     con.close()
@@ -267,21 +271,23 @@ def test_related_ducklake_child_and_daily_summary_end_to_end(tmp_path, monkeypat
         ).fetchall()
         # Sorted by (site_id, ts_utc)
         assert raw_rows == sorted(raw_rows)
-        assert len(raw_rows) == 7
+        assert len(raw_rows) == 9
 
         summary_asset = related._materialize_summary(
             con, "ufn_readings", "ufn", "UFN Readings", rel, "ufn_stations", backend="ducklake",
         )
         assert summary_asset is not None
-        assert summary_asset["table:row_count"] == 3
+        assert summary_asset["table:row_count"] == 4
+        assert summary_asset["table:primary_key"] == ["site_id", "logger_id", "ts_utc"]
         assert summary_asset["ugs:summary"] == {
             "of": "ufn_readings", "period": "P1D", "method": "mean", "count_column": "n_records",
         }
         col_names = [c["name"] for c in summary_asset["table:columns"]]
         # Only declared scientific measures included (no FC_QC, no WD!).
-        assert col_names == ["site_id", "ts_utc", "FC_mass", "LE", "n_records"]
+        assert col_names == ["site_id", "logger_id", "ts_utc", "FC_mass", "LE", "n_records"]
         assert [(c["name"], c["type"]) for c in summary_asset["table:columns"]] == [
             ("site_id", "string"),
+            ("logger_id", "string"),
             ("ts_utc", "date"),
             ("FC_mass", "number"),
             ("LE", "number"),
@@ -290,14 +296,16 @@ def test_related_ducklake_child_and_daily_summary_end_to_end(tmp_path, monkeypat
 
         sum_key = next(k for k in uploaded if k.endswith("/ufn_readings_daily.parquet"))
         daily_rows = con.execute(
-            f"SELECT site_id, ts_utc, FC_mass, LE, n_records "
-            f"FROM read_parquet('{uploaded[sum_key].as_posix()}') ORDER BY site_id, ts_utc"
+            f"SELECT site_id, logger_id, ts_utc, FC_mass, LE, n_records "
+            f"FROM read_parquet('{uploaded[sum_key].as_posix()}') ORDER BY site_id, logger_id, ts_utc"
         ).fetchall()
         # Verify UTC calendar-day bucketing (00:30 UTC on 2026-07-01 stays on 2026-07-01, NOT 06-30!).
+        # ogden-bay's two loggers stay apart: one mean of 15 and one of 60, never a mixed 37.5.
         assert daily_rows == [
-            ("ogden-bay", dt.date(2026, 7, 1), 15.0, 150.0, 2),
-            ("wellington", dt.date(2026, 7, 1), 3.0, 30.0, 3),
-            ("wellington", dt.date(2026, 7, 2), 3.0, 30.0, 2),
+            ("ogden-bay", "flux_csformat", dt.date(2026, 7, 1), 15.0, 150.0, 2),
+            ("ogden-bay", "flux_csformat-2", dt.date(2026, 7, 1), 60.0, 600.0, 2),
+            ("wellington", "flux_csformat", dt.date(2026, 7, 1), 3.0, 30.0, 3),
+            ("wellington", "flux_csformat", dt.date(2026, 7, 2), 3.0, 30.0, 2),
         ]
     finally:
         con.close()
@@ -320,12 +328,14 @@ def test_related_resolve_end_to_end_with_ducklake_child(tmp_path, monkeypatch):
             "ufn_readings", "ufn", "Utah Flux Network Readings",
             '{"site_id": {"type": "VARCHAR"}, "ts_utc": {"type": "TIMESTAMPTZ"}}',
             '[{"sourceColumn": "site_id", "targetDomainTopic": "ufn_stations", "targetColumn": "site_id"}]',
+            "site_id,logger_id,ts_utc",
         )]
 
     monkeypatch.setattr(related, "_pg", fake_pg)
     out = related.resolve(Topic(schema="ufn", layer="ufn_stations", backend="ducklake"))
     assert set(out["assets"]) == {"ufn_readings", "ufn_readings_daily"}
-    assert out["assets"]["ufn_readings_daily"]["table:row_count"] == 3
+    assert out["assets"]["ufn_readings"]["table:primary_key"] == ["site_id", "logger_id", "ts_utc"]
+    assert out["assets"]["ufn_readings_daily"]["table:row_count"] == 4
 
 
 def test_rows_per_group_does_not_collide_with_column_named_u(tmp_path, monkeypatch):

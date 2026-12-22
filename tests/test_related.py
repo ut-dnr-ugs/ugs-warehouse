@@ -106,11 +106,11 @@ def test_resolve_emits_links_fks_and_aspatial_assets(monkeypatch):
             ("enmin_ucrc_boxes", "energy_mineral", "UCRC core boxes",
              '{"uwi": {"type": "TEXT"}}',
              '[{"sourceColumn": "uwi", "targetDomainTopic": "enmin_ucrc_wells", '
-             '"targetColumn": "uwi"}]'),
+             '"targetColumn": "uwi"}]', "uwi"),
             ("enmin_ucrc_sites", "energy_mineral", "UCRC sites",
              '{"geom": {"type": "geometry(Point,4326)"}}',
              '[{"sourceColumn": "uwi", "targetDomainTopic": "enmin_ucrc_wells", '
-             '"targetColumn": "uwi"}]'),
+             '"targetColumn": "uwi"}]', "objectid"),
         ]
     monkeypatch.setattr(related, "_pg", fake_pg)
 
@@ -547,7 +547,7 @@ def test_resolve_adds_the_summary_next_to_its_child(monkeypatch):
             return [("[]",)]
         return [("gw_reading", "gw", "Readings", '{"readingdate": {"type": "TIMESTAMP"}}',
                  '[{"sourceColumn": "monitoring_locationid", "targetDomainTopic": "gw_wells", '
-                 '"targetColumn": "monitoring_locationid"}]')]
+                 '"targetColumn": "monitoring_locationid"}]', "readingid")]
     monkeypatch.setattr(related, "_pg", fake_pg)
 
     out = related.resolve(Topic(schema="gw", layer="gw_wells_current"))

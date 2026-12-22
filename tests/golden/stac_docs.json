@@ -533,7 +533,7 @@
           "https://stac-extensions.github.io/web-map-links/v1.3.0/schema.json",
           "https://stac-extensions.github.io/scientific/v1.0.0/schema.json",
           "https://stac-extensions.github.io/projection/v2.0.0/schema.json",
-          "https://stac-extensions.github.io/table/v1.2.0/schema.json"
+          "https://stac-extensions.github.io/table/v1.4.0/schema.json"
         ],
         "_collection_path": "ugs-publications/OFR/OFR-784DM"
       },
@@ -629,7 +629,7 @@
         "stac_extensions": [
           "https://stac-extensions.github.io/scientific/v1.0.0/schema.json",
           "https://stac-extensions.github.io/projection/v2.0.0/schema.json",
-          "https://stac-extensions.github.io/table/v1.2.0/schema.json"
+          "https://stac-extensions.github.io/table/v1.4.0/schema.json"
         ],
         "_collection_path": "ugs-publications/OFR/OFR-784DM"
       },
@@ -738,7 +738,7 @@
         ],
         "stac_extensions": [
           "https://stac-extensions.github.io/scientific/v1.0.0/schema.json",
-          "https://stac-extensions.github.io/table/v1.2.0/schema.json"
+          "https://stac-extensions.github.io/table/v1.4.0/schema.json"
         ],
         "_collection_path": "ugs-publications/OFR/OFR-784DM"
       },
@@ -831,7 +831,7 @@
         ],
         "stac_extensions": [
           "https://stac-extensions.github.io/scientific/v1.0.0/schema.json",
-          "https://stac-extensions.github.io/table/v1.2.0/schema.json"
+          "https://stac-extensions.github.io/table/v1.4.0/schema.json"
         ],
         "_collection_path": "ugs-publications/OFR/OFR-784DM"
       }
@@ -846,7 +846,7 @@
         "https://stac-extensions.github.io/scientific/v1.0.0/schema.json",
         "https://stac-extensions.github.io/web-map-links/v1.3.0/schema.json",
         "https://stac-extensions.github.io/projection/v2.0.0/schema.json",
-        "https://stac-extensions.github.io/table/v1.2.0/schema.json"
+        "https://stac-extensions.github.io/table/v1.4.0/schema.json"
       ],
       "id": "OFR-784DM",
       "title": "Interim Geologic Map of Mills Junction",
@@ -1264,7 +1264,7 @@
     ],
     "stac_extensions": [
       "https://stac-extensions.github.io/web-map-links/v1.3.0/schema.json",
-      "https://stac-extensions.github.io/table/v1.2.0/schema.json",
+      "https://stac-extensions.github.io/table/v1.4.0/schema.json",
       "https://stac-extensions.github.io/projection/v2.0.0/schema.json"
     ],
     "_collection_path": "ugs-serving-topics/energy_mineral"

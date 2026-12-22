@@ -109,9 +109,17 @@ publishes a daily-mean rollup asset (`{child}_daily`) carrying `ugs:summary` alo
 - `method`: aggregation applied to each declared measure column (`mean`).
 - `count_column`: integer column holding the number of source rows folded into each summary row.
 
+A summary has one row for each foreign key value, each `group_by` value and each day. `ufn_readings`
+sets `group_by=("logger_id",)`, so the two loggers at one station get separate means. Both the raw
+child asset and its summary carry `table:primary_key` ([table extension v1.4.0]). The raw child takes
+it from `raw.schema_registry.primary_key`, and only when the served table has every key column. The
+summary key is the group columns plus the day, for example `["site_id", "logger_id", "ts_utc"]`.
+
+[table extension v1.4.0]: https://github.com/stac-extensions/table
+
 Daily summaries are opt-in rather than type-inferred so non-time-series tables with ETL timestamps
 or numeric IDs never publish invalid averages. To opt a new time-series child in, add a
-`DailySummarySpec(time_column=..., measures=(...))` entry for its `domain_topic` in
+`DailySummarySpec(time_column=..., measures=(...), group_by=(...))` entry for its `domain_topic` in
 `DAILY_SUMMARIES` (`src/ugs_warehouse/vector/related.py`). Clients use `ugs:summary` to pick the
 small rollup for charts/popups while keeping the raw child asset for full-resolution downloads.
 

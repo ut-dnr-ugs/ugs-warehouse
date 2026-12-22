@@ -70,6 +70,9 @@ class DailySummarySpec:
     time_column: str
     measures: tuple[str, ...]
     method: str = "mean"
+    # Columns grouped beside the FK. A station with two loggers must not average them together,
+    # so ufn_readings groups by logger_id too. A summary whose group column is missing is skipped.
+    group_by: tuple[str, ...] = ()
 
 
 DAILY_SUMMARIES: dict[str, DailySummarySpec] = {
@@ -90,6 +93,7 @@ DAILY_SUMMARIES: dict[str, DailySummarySpec] = {
     ),
     "ufn_readings": DailySummarySpec(
         time_column="ts_utc",
+        group_by=("logger_id",),
         measures=(
             "FC_mass",
             "LE",
@@ -360,7 +364,8 @@ def _summary_select(schema: str, table: str, keys: list[str], when: str, measure
 
 def _materialize_child(con, child_topic: str, schema: str, display: str | None,
                        rel: dict, business_schema: dict, parent_stem: str,
-                       backend: Backend = "postgres") -> dict | None:
+                       backend: Backend = "postgres", primary_key: list[str] | None = None
+                       ) -> dict | None:
     """Archive an aspatial related table (Postgres `_current` or Lane B DuckLake) to CDN Parquet;
     return its related STAC asset."""
     table = _child_table(child_topic, backend)
@@ -407,6 +412,9 @@ def _materialize_child(con, child_topic: str, schema: str, display: str | None,
     cols = _table_columns(business_schema)
     if cols:
         asset["table:columns"] = cols
+    # The registry key, stamped only when every column is in the served table.
+    if primary_key and all(c in types for c in primary_key):
+        asset["table:primary_key"] = list(primary_key)
     return asset
 
 
@@ -432,6 +440,11 @@ def _materialize_summary(con, child_topic: str, schema: str, display: str | None
         keys = [c for c in fk_cols if c in types]
         if not keys or len(keys) != len(fk_cols):
             return None
+        missing = [c for c in spec.group_by if c not in types]
+        if missing:
+            print(f"[{parent_stem}] related '{key}' ({schema}.{table}) SKIP: group column(s) {missing} missing")
+            return None
+        keys += [c for c in spec.group_by if c not in keys]
         when = spec.time_column
         # A DATE child is already daily; only a timestamp has days to fold.
         if when not in types or not str(types[when]).upper().startswith("TIMESTAMP"):
@@ -480,6 +493,7 @@ def _materialize_summary(con, child_topic: str, schema: str, display: str | None
         "ugs:summary": {"of": child_topic, "period": "P1D", "method": spec.method,
                         "count_column": COUNT_COLUMN},
         "table:row_count": int(days),
+        "table:primary_key": [*keys, when],
         **stac.file_fields(meta),
     }
     fk = _foreign_key(rel)
@@ -550,7 +564,7 @@ def _outgoing(con, topic: Topic, stem: str, result: dict) -> None:
 
 def _add_child(con, topic: Topic, stem: str, result: dict, row: tuple) -> None:
     """One incoming child into `result`: a link when spatial, else a related-table asset."""
-    child_topic, tgt_schema, display, bs_text, rel_text = row
+    child_topic, tgt_schema, display, bs_text, rel_text, pk_text = row
     child_rels = json.loads(rel_text) if rel_text else []
     rel = next((r for r in child_rels if r.get("targetDomainTopic") == stem), None)
     if rel is None:
@@ -566,8 +580,9 @@ def _add_child(con, topic: Topic, stem: str, result: dict, row: tuple) -> None:
         result["links"].append(_related_link(child_topic, tgt_schema, display))
         return
     child_backend: Backend = "ducklake" if _ducklake_child_exists(con, tgt_schema, child_topic) else "postgres"
+    primary_key = [c.strip() for c in (pk_text or "").split(",") if c.strip()]
     asset = _materialize_child(con, child_topic, tgt_schema, display, rel,
-                               business_schema, stem, backend=child_backend)
+                               business_schema, stem, backend=child_backend, primary_key=primary_key)
     if asset:
         result["assets"][child_topic] = asset
         summary = _materialize_summary(con, child_topic, tgt_schema, display, rel, stem,
@@ -581,7 +596,7 @@ def _incoming(con, topic: Topic, stem: str, result: dict) -> None:
     contains = '[{"targetDomainTopic": ' + json.dumps(stem) + "}]"
     kids = _pg(con,
                "SELECT domain_topic, target_schema, display_name, "
-               "business_schema::text, relationships::text FROM raw.schema_registry "
+               "business_schema::text, relationships::text, primary_key FROM raw.schema_registry "
                f"WHERE relationships @> {_q(contains)}::jsonb")
     for row in kids:
         _add_child(con, topic, stem, result, row)
