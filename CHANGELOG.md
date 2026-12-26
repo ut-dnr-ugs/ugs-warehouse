@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.19.1](https://github.com/ut-dnr-ugs/ugs-warehouse/compare/v1.19.0...v1.19.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* validate geometry before statewide overview merge ([afece7b](https://github.com/ut-dnr-ugs/ugs-warehouse/commit/afece7b37af988d533d0729118e20a0f619e2f40))
+* validate overview-table output, correct simplifier blamed for invalidity ([8d654da](https://github.com/ut-dnr-ugs/ugs-warehouse/commit/8d654da1214a894d7a832f70b5da6835ea0a0708))
+* **viewer:** apply the Discover filters to publication full-text hits ([1d91c5e](https://github.com/ut-dnr-ugs/ugs-warehouse/commit/1d91c5e9c094d446b48f39a5ba65007650689664))
+* **viewer:** limit full-text ids to pubs, key the query small, and join the ids as a semi-join ([666a8f8](https://github.com/ut-dnr-ugs/ugs-warehouse/commit/666a8f8692b34ee79f5f0a1ca6a308effa4e256b))
+
+
+### Performance Improvements
+
+* **vector:** sort related child parquet by FK and date, size row groups by bytes ([#745](https://github.com/ut-dnr-ugs/ugs-warehouse/issues/745)) ([60133f0](https://github.com/ut-dnr-ugs/ugs-warehouse/commit/60133f08375dc7c37f7d04d45dd2c1b109609281))
+
 ## [1.19.0](https://github.com/ut-dnr-ugs/ugs-warehouse/compare/v1.18.1...v1.19.0) (2026-12-09)
 
 
