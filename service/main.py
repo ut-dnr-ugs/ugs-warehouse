@@ -30,7 +30,7 @@ from fastapi import FastAPI, HTTPException, Request
 from ugs_warehouse.core import jobs, logs
 from ugs_warehouse.raster.consume import consume as consume_raster
 from ugs_warehouse.vector.ingest import ingest_topic
-from ugs_warehouse.vector.topics import MART_SCHEMAS, from_pubsub
+from ugs_warehouse.vector.topics import DUCKLAKE_SCHEMAS, MART_SCHEMAS, from_pubsub
 
 logs.setup()
 log = logging.getLogger("ugs-warehouse.service")
@@ -84,10 +84,12 @@ async def pubsub_push(req: Request) -> dict[str, str]:
     # dataELT (#418) notifies for every public domain schema, including ones the
     # warehouse can't reach (e.g. gwportal lives in a separate DB). Ack + skip so
     # those don't log a doomed ingest or trigger Pub/Sub retries.
-    if topic.schema not in MART_SCHEMAS:
+    allowed_schemas = DUCKLAKE_SCHEMAS if topic.backend == "ducklake" else MART_SCHEMAS
+    if topic.schema not in allowed_schemas:
+        gate = "DUCKLAKE_SCHEMAS" if topic.backend == "ducklake" else "MART_SCHEMAS"
         log.info("skip unsupported schema: %s", topic.fqn, extra={"topic": topic.fqn})
         return {"status": "skipped", "topic": topic.fqn,
-                "reason": f"{topic.schema} not in MART_SCHEMAS"}
+                "reason": f"{topic.schema} not in {gate}"}
 
     if INGEST_INLINE:
         log.info("ingest start (inline): %s", topic.fqn, extra={"topic": topic.fqn})
@@ -98,7 +100,7 @@ async def pubsub_push(req: Request) -> dict[str, str]:
         return {"status": "ok", "topic": topic.fqn, "rc": str(rc)}
 
     try:
-        execution = _start_ingest_job(topic.fqn)
+        execution = _start_ingest_job(topic.cli_spec)
     except Exception as e:  # noqa: BLE001 — a 5xx here is what Pub/Sub retries into a storm
         log.exception("could not start ingest job for %s", topic.fqn, extra={"topic": topic.fqn})
         return {"status": "error", "topic": topic.fqn, "reason": f"{type(e).__name__}: {e}"}

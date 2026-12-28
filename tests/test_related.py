@@ -89,7 +89,7 @@ def test_resolve_emits_links_fks_and_aspatial_assets(monkeypatch):
     # (enmin_ucrc_boxes, no geometry → materialised), one spatial child (link only).
     monkeypatch.setattr(related.source, "_connect", lambda: _FakeCon())
     monkeypatch.setattr(related, "_materialize_child",
-                        lambda con, child, schema, disp, rel, bs, parent: {
+                        lambda con, child, schema, disp, rel, bs, parent, **k: {
                             "href": "h", "type": related.PARQUET_MIME,
                             "roles": ["data", "related"], "title": disp,
                             "ugs:foreign_keys": [related._foreign_key(rel)]})
@@ -139,7 +139,7 @@ def test_resolve_materialises_an_aspatial_outgoing_target(monkeypatch):
     # the asset's own orientation (target.projectcode → parent.project) for the viewer's click-join.
     monkeypatch.setattr(related.source, "_connect", lambda: _FakeCon())
     monkeypatch.setattr(related, "_materialize_child",
-                        lambda con, topic, schema, disp, rel, bs, parent: {
+                        lambda con, topic, schema, disp, rel, bs, parent, **k: {
                             "href": "h", "type": related.PARQUET_MIME,
                             "roles": ["data", "related"], "title": disp,
                             "ugs:foreign_keys": [related._foreign_key(rel)]})
@@ -206,7 +206,7 @@ def test_resolve_materialises_a_repeated_outgoing_target_once(monkeypatch):
     monkeypatch.setattr(related.source, "_connect", lambda: _FakeCon())
     calls = {"n": 0}
 
-    def fake_materialise(con, topic, schema, disp, rel, bs, parent):
+    def fake_materialise(con, topic, schema, disp, rel, bs, parent, **k):
         calls["n"] += 1
         return {"href": "h", "type": related.PARQUET_MIME, "roles": ["data", "related"],
                 "title": disp, "ugs:foreign_keys": [related._foreign_key(rel)]}
@@ -439,7 +439,7 @@ class _SummaryCon:
 
 
 def _summary(monkeypatch, types, con, *, child_topic="gw_reading", rel=_GW_REL):
-    monkeypatch.setattr(related, "_layout", lambda c, s, t, r: (
+    monkeypatch.setattr(related, "_layout", lambda c, s, t, r, **k: (
         types, related._sort_columns(r, types),
         frozenset(c for c in related._sort_columns(r, types) if related._is_text(types[c]))))
     uploads = []
@@ -507,7 +507,7 @@ def test_materialize_summary_rewrites_and_unlinks_when_multi_row_group(monkeypat
         seen_first_exists.append(os.path.exists(first))
         return {}
 
-    monkeypatch.setattr(related, "_layout", lambda c, s, t, r: (
+    monkeypatch.setattr(related, "_layout", lambda c, s, t, r, **k: (
         _GW_TYPES, related._sort_columns(r, _GW_TYPES),
         frozenset(c for c in related._sort_columns(r, _GW_TYPES) if related._is_text(_GW_TYPES[c]))))
     monkeypatch.setattr(related.gcs, "upload", fake_upload)
@@ -539,8 +539,8 @@ def test_materialize_summary_skips_daily_or_unmeasured_children(monkeypatch):
 
 def test_resolve_adds_the_summary_next_to_its_child(monkeypatch):
     monkeypatch.setattr(related.source, "_connect", lambda: _FakeCon())
-    monkeypatch.setattr(related, "_materialize_child", lambda *a: {"href": "raw"})
-    monkeypatch.setattr(related, "_materialize_summary", lambda *a: {"href": "daily"})
+    monkeypatch.setattr(related, "_materialize_child", lambda *a, **k: {"href": "raw"})
+    monkeypatch.setattr(related, "_materialize_summary", lambda *a, **k: {"href": "daily"})
 
     def fake_pg(con, sql):
         if "domain_topic =" in sql:

@@ -76,6 +76,18 @@ def confirmed(topic: Topic) -> bool:
     return input(f"[retire] type {topic.fqn} to retire it: ").strip() == topic.fqn
 
 
+def _drop_ducklake_table(topic: Topic, dry_run: bool) -> None:
+    """Drop the warehouse-owned DuckLake table; skip Lane B tables owned by dataELT."""
+    if topic.backend == "ducklake":
+        print(f"[retire] keeping DuckLake table {topic.schema}.{topic.stem} (owned by Lane B upstream)")
+        return
+    con = duckdb.connect(":memory:")
+    try:
+        maintain.drop_table(con, ducklake.attach(con), f"{topic.schema}.{topic.stem}", dry_run=dry_run)
+    finally:
+        con.close()
+
+
 def retire(topic: Topic, *, dry_run: bool = False, assume_yes: bool = False,
            purge_overrides: bool = False) -> int:
     stem = topic.stem
@@ -102,11 +114,7 @@ def retire(topic: Topic, *, dry_run: bool = False, assume_yes: bool = False,
         print("[retire] aborted, nothing changed", file=sys.stderr)
         return 2
 
-    con = duckdb.connect(":memory:")
-    try:
-        maintain.drop_table(con, ducklake.attach(con), f"{topic.schema}.{stem}", dry_run=dry_run)
-    finally:
-        con.close()
+    _drop_ducklake_table(topic, dry_run)
 
     paths = artifact_paths(topic)
     override = stac.override_object(stem)

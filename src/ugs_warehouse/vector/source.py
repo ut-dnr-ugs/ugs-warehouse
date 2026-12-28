@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 
 import duckdb
 
 from ..core import identifiers
-from .topics import MART_SCHEMAS, TABLE_SUFFIX, Topic
+from . import ducklake
+from .topics import DUCKLAKE_SCHEMAS, MART_SCHEMAS, TABLE_SUFFIX, Topic
 
 POSTGRES_DSN = os.environ.get(
     "POSTGRES_DSN",
@@ -101,19 +103,71 @@ def _scan_chunks(con: duckdb.DuckDBPyConnection, rel: str, select_list: str) -> 
     return chunks
 
 
-def stream_transformed(topic: Topic) -> tuple[duckdb.DuckDBPyConnection, str]:
-    """Prod streaming path: Postgres → transform → materialize, ALL in one DuckDB connection —
-    no pyarrow, no rows ever in Python. DuckDB streams the postgres scan and spills the global
-    hilbert sort under its memory cap. Returns (connection, table_name) for the sinks to read.
+_CRS_EPSG_RE = re.compile(r"EPSG:(\d+)", re.IGNORECASE)
 
-    Faster than the arrow+chunk path (no duckdb→python→duckdb copy, extensions loaded once,
-    one global sort instead of per-chunk sorts) and lower-memory (bounded by DuckDB spill, not a
-    Python-held arrow table).
+
+def _epsg_from_geom_type(col_type: str) -> int:
+    """Extract EPSG code from a DuckDB parameterized geometry type, or 0 if unstamped."""
+    t = str(col_type).upper()
+    if "OGC:CRS84" in t or "CRS84" in t:
+        return 4326
+    m = _CRS_EPSG_RE.search(t)
+    return int(m.group(1)) if m else 0
+
+
+def _stream_ducklake(topic: Topic) -> tuple[duckdb.DuckDBPyConnection, str]:
+    """Stream a Lane B DuckLake spatial table through `transform.materialize`.
+
+    Preserves `transform.py`'s `target_epsg = 0` fail-loud guard: reads an explicit `target_epsg`
+    column when present, falls back to the CRS parameter on DuckDB's `GEOMETRY(...)` type if
+    present, and emits `0` when neither is stamped so unstamped geometry never silently passes as
+    WGS84.
+    """
+    from . import transform
+
+    con = duckdb.connect()
+    try:
+        if not ducklake.CATALOG_DSN:
+            raise RuntimeError("DUCKLAKE_CATALOG_DSN is not set; cannot read DuckLake topic")
+        transform.setup(con)
+        con.execute("SET TimeZone = 'UTC';")
+        alias = ducklake.attach(con)
+        rel = f'{alias}."{topic.schema}"."{topic.layer}"'
+        cols = [(r[0], r[1]) for r in con.execute(f"DESCRIBE SELECT * FROM {rel}").fetchall()]
+        col_types = dict(cols)
+        geom_col = _geom_column(cols)
+        has_target_epsg = "target_epsg" in col_types
+        other = [c for c, _ in cols if c not in (geom_col, "target_epsg")]
+        for c in (*other, geom_col):
+            identifiers.require_identifier(f"column in {topic.fqn}", c)
+        other_sql = ", ".join(f'"{c}"' for c in other)
+        prefix = f"{other_sql}, " if other_sql else ""
+        epsg_expr = (
+            'COALESCE(CAST("target_epsg" AS INTEGER), 0) AS target_epsg'
+            if has_target_epsg
+            else f"{_epsg_from_geom_type(col_types[geom_col])} AS target_epsg"
+        )
+        subq = (
+            f'(SELECT {prefix}ST_AsBinary("{geom_col}") AS geom_wkb, '
+            f'{epsg_expr} FROM {rel})'
+        )
+        return con, transform.materialize(con, [subq])
+    except BaseException:
+        con.close()
+        raise
+
+
+def stream_transformed(topic: Topic) -> tuple[duckdb.DuckDBPyConnection, str]:
+    """Prod streaming path: source (Postgres or DuckLake) → transform → materialize, ALL in one
+    DuckDB connection — no pyarrow, no rows ever in Python. DuckDB streams the scan and spills
+    the global hilbert sort under its memory cap. Returns (connection, table_name) for the sinks.
 
     The connection outlives this call (the sinks read the materialized table through it), so the
     CALLER closes it — `ingest._ingest`, in a finally. A failure before the handoff closes it here,
     since no caller holds it yet.
     """
+    if topic.backend == "ducklake":
+        return _stream_ducklake(topic)
     from . import transform
     con = _connect()           # postgres ATTACHed (read-only) + spatial
     try:
@@ -214,9 +268,43 @@ def read_metadata(topic: Topic) -> dict:
                             if v not in (None, "", [], {})})
 
 
+def _discover_ducklake() -> list[Topic]:
+    """Enumerate spatial Lane B tables in DUCKLAKE_SCHEMAS on the attached DuckLake catalog.
+
+    Only runs on public (`_current`) builds when `DUCKLAKE_CATALOG_DSN` is configured so review
+    builds do not publish prod DuckLake tables under `review/`. Non-spatial tables (e.g.
+    `ufn_readings`) are skipped here and resolved as related children via `related.py`.
+    Attach/query errors propagate loudly so a DuckLake auth or DSN outage cannot let `--all`
+    exit 0 while silently dropping Lane B topics.
+    """
+    if not DUCKLAKE_SCHEMAS or TABLE_SUFFIX != "_current" or not ducklake.CATALOG_DSN:
+        return []
+    con = duckdb.connect()
+    try:
+        alias = ducklake.attach(con)
+        placeholders = ",".join("?" for _ in DUCKLAKE_SCHEMAS)
+        rows = con.execute(
+            "SELECT DISTINCT table_schema, table_name "
+            "FROM information_schema.columns "
+            f"WHERE table_catalog = ? AND table_schema IN ({placeholders}) "
+            "AND upper(data_type) LIKE '%GEOMETRY%' "
+            "ORDER BY table_schema, table_name",
+            [alias, *DUCKLAKE_SCHEMAS],
+        ).fetchall()
+    finally:
+        con.close()
+    out = []
+    for s, t in rows:
+        try:
+            out.append(Topic(schema=s, layer=t, backend="ducklake"))
+        except ValueError as e:
+            print(f"discover: skipping ducklake {s}.{t} — {e}", file=sys.stderr)
+    return out
+
+
 def discover() -> list[Topic]:
-    """Enumerate serving tables in MART_SCHEMAS via direct Postgres. Suffix is TABLE_SUFFIX
-    (`_current` by default, `_review` for the gated pre-release build)."""
+    """Enumerate serving tables: Postgres `*_current`/`*_review` in MART_SCHEMAS plus spatial
+    Lane B tables in DUCKLAKE_SCHEMAS."""
     con = _connect()
     try:
         schema_list = ",".join(f"'{s}'" for s in MART_SCHEMAS)
@@ -241,6 +329,21 @@ def discover() -> list[Topic]:
                 out.append(Topic(schema=s, layer=t))
             except ValueError as e:
                 print(f"discover: skipping {s}.{t} — {e}", file=sys.stderr)
-        return out
     finally:
         con.close()
+    # Lane B DuckLake tables take precedence over stale same-stem Postgres tables so a leftover
+    # `_current` table cannot hide the authoritative DuckLake source or let sink_ducklake clobber it.
+    dl_topics = _discover_ducklake()
+    dl_stems = {t.stem for t in dl_topics}
+    merged: list[Topic] = []
+    for pg_topic in out:
+        if pg_topic.stem in dl_stems:
+            print(
+                f"discover: stem '{pg_topic.stem}' exists in both Postgres ({pg_topic.fqn}) and "
+                "DuckLake; preferring DuckLake",
+                file=sys.stderr,
+            )
+            continue
+        merged.append(pg_topic)
+    merged.extend(dl_topics)
+    return merged
