@@ -27,6 +27,7 @@ import tempfile
 import zipfile
 from typing import NamedTuple
 from urllib.parse import quote, urlsplit, urlunsplit
+from xml.etree import ElementTree as ET
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -502,14 +503,16 @@ def corrected_georef(gtif, work, zip_path=None, inner_gtif=None):
     inner_base = os.path.basename(inner_stem if inner_gtif else stem)
     vrt = os.path.join(work, f"{inner_base}.fixed.vrt")
     run(["gdal_translate", "-q", "-of", "VRT", gtif, vrt])
-    xml = open(vrt).read()
-    import html
-    escaped_srs = html.escape(srs)
-    xml = re.sub(r"<SRS[^>]*>.*?</SRS>", f"<SRS>{escaped_srs}</SRS>", xml, flags=re.S)
-    gtx = "<GeoTransform>%.12g, %.12g, %.12g, %.12g, %.12g, %.12g</GeoTransform>" % gt
-    xml = (re.sub(r"<GeoTransform>.*?</GeoTransform>", gtx, xml, flags=re.S)
-           if "<GeoTransform>" in xml else xml.replace("</VRTDataset>", gtx + "</VRTDataset>"))
-    open(vrt, "w").write(xml)
+    tree = ET.parse(vrt)
+    root = tree.getroot()
+    # A source TIFF with no CRS tag gives a VRT with no <SRS>, so add one rather than only replace.
+    for tag, text in (("SRS", srs), ("GeoTransform", "%.12g, %.12g, %.12g, %.12g, %.12g, %.12g" % gt)):
+        el = root.find(tag)
+        if el is None:
+            el = ET.SubElement(root, tag)
+        el.attrib.clear()
+        el.text = text
+    tree.write(vrt)
     hlog(f"georef rebuilt from sidecars: {srs} + {os.path.basename(wf)}", step="georef")
     return vrt
 
@@ -965,6 +968,11 @@ def _resolve_plate(zip_paths, work, source):
         hlog("FAIL no plate (had a bundle but no usable raster)", step="plate",
              level="ERROR", category="attention", err=True)
         return plate, shp, "fail:noplate"
+    # gdalwarp copies coordinates unchanged from a source with no CRS, then labels them 3857.
+    if _is_unreferenced(plate):
+        hlog("FAIL plate has no usable CRS", step="georef",
+             level="ERROR", category="attention", err=True)
+        return plate, shp, "fail:nocrs"
     return plate, shp, None
 
 
