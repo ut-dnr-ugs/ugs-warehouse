@@ -13,14 +13,6 @@ from dataclasses import dataclass
 
 from ..core import config, identifiers
 
-# Raster *data* artifacts (the STAC catalog itself lives under core.config.STAC_PREFIX).
-# `cog/` matches the other artifact-type sinks (pmtiles/, geoparquet/, thumbs/, stac/) and the path
-# ugs-ingest #169 writes. Review deploys default to `review/cog` unless overridden.
-COG_PREFIX = os.environ.get(
-    "WAREHOUSE_RASTER_COG_PREFIX",
-    "review/cog" if config.IS_REVIEW_CATALOG else "cog",
-).strip("/") or "cog"
-
 
 def _cog_prefix() -> str:
     """Active COG prefix: explicit env override, else `review/cog` for review catalogs, else `cog`."""
@@ -28,6 +20,12 @@ def _cog_prefix() -> str:
     if env:
         return env
     return "review/cog" if config.IS_REVIEW_CATALOG else "cog"
+
+
+def __getattr__(name: str) -> str:
+    if name == "COG_PREFIX":
+        return _cog_prefix()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass(frozen=True)

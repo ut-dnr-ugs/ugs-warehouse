@@ -592,9 +592,7 @@ def raster_layer_id(item: dict, *, coll_path: str | None = None) -> str | None:
     if props.get("ugs:series_id"):
         return None
     path = coll_path or item.get("_collection_path")
-    if isinstance(path, str) and path and not path.startswith(f"{RASTER_CATALOG}/"):
-        return None
-    if coll.startswith("geologic-maps") or coll in (SERVING_TOPICS_CATALOG, "ugs-publications", "ugs-geologic-maps"):
+    if not isinstance(path, str) or not path.startswith(f"{RASTER_CATALOG}/"):
         return None
     assets = item.get("assets") or {}
     has_cog = any(

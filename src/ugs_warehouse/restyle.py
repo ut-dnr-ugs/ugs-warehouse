@@ -120,9 +120,9 @@ def report(*, collection: str = "ugs-serving-topics") -> int:
             raster_layer = stac.raster_layer_id(item, coll_path=coll_path)
             # A plate may bind under its pub's id and a dated raster under its collection/layer id.
             for alias in (plate_base, raster_layer):
-                if alias in man_ids:
+                if alias is not None and alias in man_ids:
                     scope_ids.add(alias)
-            style_id = next((k for k in (iid, plate_base, raster_layer) if k in man_ids), None)
+            style_id = next((k for k in (iid, plate_base, raster_layer) if k is not None and k in man_ids), None)
             if renders:
                 matched.append(iid)
             elif style_id:
@@ -287,7 +287,8 @@ def _verify(groups: dict[str, list[str]]) -> list[str]:
                 item = json.loads(gcs.get_bytes(stac.item_object_path(coll_path, iid)).decode())
             except Exception:  # noqa: BLE001 — an unreadable item isn't a drift signal
                 continue
-            want = manifest.get(iid) or manifest.get(stac.raster_layer_id(item, coll_path=coll_path) or "")
+            raster_layer = stac.raster_layer_id(item, coll_path=coll_path)
+            want = manifest.get(iid) or (manifest.get(raster_layer) if raster_layer else None)
             if not want:
                 continue
             checked_keys = _expected_verify_keys(want)

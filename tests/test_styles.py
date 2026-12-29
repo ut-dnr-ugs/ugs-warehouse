@@ -148,6 +148,7 @@ def test_discrete_raster_render_carries_colormap_and_legend(monkeypatch):
     item = {
         "id": "hazards_insar_mask_all_20261228",
         "collection": "hazards_insar_mask_all",
+        "_collection_path": "ugs-rasters/hazards_insar_mask_all",
         "properties": {},
         "assets": {
             "cog": {"href": "h", "type": "image/tiff; application=geotiff; profile=cloud-optimized"},
