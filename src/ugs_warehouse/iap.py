@@ -27,7 +27,7 @@ _ISSUER = "https://cloud.google.com/iap"
 _METADATA = "http://metadata.google.internal/computeMetadata/v1/"
 _CLOCK_SKEW_S = 30  # Google's guide allows 30 s between IAP's clock and ours
 
-# Caches Google's signing keys for IAP and Firebase (comments.py) as long as their Cache-Control
+# Caches Google's IAP signing keys as long as their Cache-Control
 # allows. Times out after 5 s.
 cached_request = functools.partial(
     google.auth.transport.requests.Request(session=cachecontrol.CacheControl(requests.Session())), timeout=5)

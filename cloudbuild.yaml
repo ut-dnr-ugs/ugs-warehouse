@@ -334,24 +334,6 @@ steps:
       - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/ugs-warehouse:${_TAG}
       - --region=${_REGION}
 
-  # Non-IAP twin (tofu-created; serves the hazards-review app). Same image; only the image is updated
-  # here — env/CloudSQL/no-IAP config is owned by infra/serving-review-api.tf. allowFailure so a
-  # missing service / not-yet-granted build SA can't block the whole deploy (needs the service to exist
-  # + build_deploy_review_api in iam.tf; until tf-apply lands both, this step no-ops).
-  - id: deploy-review-api
-    waitFor: [push-warehouse]
-    allowFailure: true
-    name: gcr.io/google.com/cloudsdktool/cloud-sdk
-    entrypoint: gcloud
-    args:
-      - run
-      - services
-      - update
-      - ugs-warehouse-review-api
-      - --project=${_REVIEW_PROJECT}
-      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_AR_REPO}/ugs-warehouse:${_TAG}
-      - --region=${_REGION}
-
   # ugs-warehouse-previews (#154/#156/#159) — the per-PR preview origin runs the SAME image as
   # review-serving (REVIEW_STATIC_ONLY=1 picked at runtime), so it needs the same keep-current
   # treatment. Found the hard way: tofu apply pins whatever :latest resolves to AT THAT INSTANT
@@ -361,8 +343,7 @@ steps:
   # same push's image landed, so the first real preview (#161) 404'd on routing logic that
   # existed in the repo but not yet in the image it was served from.
   # allowFailure: true until infra/iam.tf's build_deploy_previews/build_can_actas_previews land
-  # (needs var.build_service_account set + a tofu apply) -- same bootstrapping gap as
-  # deploy-review-api below.
+  # (needs var.build_service_account set + a tofu apply).
   - id: deploy-previews
     waitFor: [push-warehouse]
     allowFailure: true

@@ -63,18 +63,6 @@ resource "google_cloud_run_v2_service_iam_member" "build_deploy_serving" {
   member   = "serviceAccount:${var.build_service_account}"
 }
 
-# Same for the non-IAP twin (cloudbuild's deploy-review-api). Without this the build SA 403s on
-# `run services update ugs-warehouse-review-api` and — until deploy-review-api was made allowFailure —
-# that failed the whole deploy. Same serving SA runs it, so the actAs grant above already covers it.
-resource "google_cloud_run_v2_service_iam_member" "build_deploy_review_api" {
-  count    = var.build_service_account != "" ? 1 : 0
-  name     = google_cloud_run_v2_service.review_api.name
-  project  = var.project_id
-  location = var.region
-  role     = "roles/run.admin"
-  member   = "serviceAccount:${var.build_service_account}"
-}
-
 # Deploy SA must be able to actAs the serving SA — deploying a Cloud Run service that RUNS AS the
 # serving SA requires serviceAccountUser on it (serviceAccountAdmin manages SAs but can't actAs one).
 # Work-box hit this mid-apply; folding it in so a clean re-apply never needs the manual grant. Gated
@@ -159,7 +147,7 @@ resource "google_service_account_iam_member" "deploy_can_actas_previews" {
   member             = "serviceAccount:${var.deploy_service_account}"
 }
 
-# SELF-signBlob: review-api mints V4 signed GCS URLs for the private review assets via obstore, which
+# SELF-signBlob: review-serving mints V4 signed GCS URLs for the private review assets via obstore, which
 # calls iamcredentials `signBlob` on its OWN identity (the serving SA). On Cloud Run the ambient identity
 # IS this SA, so the signBlob target = its own email — it just needs serviceAccountTokenCreator on itself.
 # No exported key, nothing in Secret Manager. (Confirmed empirically: obstore's GCS signer hits
@@ -195,7 +183,7 @@ resource "google_storage_bucket_iam_member" "previews_read" {
 # be resource-scoped to the one service rather than project-wide.
 
 # The MAIN build SA must be able to redeploy ugs-warehouse-previews on every push to main, same as
-# review-serving/review-api below. Found the hard way (#159 provisioning): tofu apply pins whatever
+# review-serving below. Found the hard way (#159 provisioning): tofu apply pins whatever
 # :latest resolves to AT APPLY TIME into an immutable revision — it does not track the tag
 # afterward. Without this, previews silently runs stale code (missing whatever the next serve.py
 # change was) until someone notices and redeploys it by hand, which is what happened here: the

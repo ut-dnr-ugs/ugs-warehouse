@@ -30,9 +30,6 @@ SERVICES: dict[str, Service] = {s.key: s for s in [
     Service("review-serving", "ugs-warehouse-review-serving", "Review viewer (IAP)",
             "Internal review app — streams the private review bucket + serves the review STAC and the "
             "comments/notifications API. IAP-gated to the nrugsall group."),
-    Service("review-api", "ugs-warehouse-review-api", "Review API (token)",
-            "Non-IAP twin — /api/* only, Firebase-token auth. Backs the hazards-review app in "
-            "ugs-map-viewer (comments synced with the internal viewer)."),
 ]}
 
 

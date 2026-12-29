@@ -18,7 +18,7 @@ Prod is already public. The review app's browser loads **two** sources and merge
 | Source | Where | Auth | Assets |
 | --- | --- | --- | --- |
 | **Prod (published)** | public prod catalog on the maps-assets CDN, fetched directly | none | public CDN URLs, used as-is |
-| **Review (pre-release)** | `GET /api/review-catalog` (review serving app) | IAP cookie or Firebase bearer | private review-bucket objects returned as **short-lived signed URLs** |
+| **Review (pre-release)** | `GET /api/review-catalog` (review serving app) | IAP cookie | private review-bucket objects returned as **short-lived signed URLs** |
 
 The frontend knows each layer's **origin** by which source it came from — that is the display badge
 (`published` vs `in review`). The backend does **not** crawl or merge prod; the review API returns only

@@ -1,6 +1,6 @@
 variable "review_bucket_cors_origins" {
   type        = list(string)
-  description = "Origins allowed to fetch signed review artifacts (PMTiles/GeoParquet) straight from the bucket. Only the review app's own origin — NOT review-api's caller list."
+  description = "Origins allowed to fetch signed review artifacts (PMTiles/GeoParquet) straight from the bucket. Only the review app's own origin."
   default     = ["https://ugs-warehouse-review-serving-ufyuidl4mq-uc.a.run.app"]
 }
 
@@ -53,16 +53,10 @@ resource "google_storage_bucket" "review" {
 
   # Signed URLs from /api/review-catalog (review_catalog.py) point straight at
   # storage.googleapis.com — maplibre's PMTiles range-reads and duckdb-wasm's GeoParquet reads
-  # fetch them cross-origin from the hazards-review app, so the bucket (not just review-api) needs
+  # fetch them cross-origin from the review app, so the bucket needs
   # CORS. GET/HEAD only — signed URLs are already scoped read-only and short-TTL; no state-changing
   # verb ever hits GCS directly. Response headers cover Range reads specifically (PMTiles/GeoParquet
   # depend on Content-Range/Accept-Ranges to do partial fetches).
-  #
-  # Deliberately NOT var.review_cors_origins (review-api's list). The signed PMTiles/GeoParquet URLs
-  # are fetched only by the review app served from review-serving, so the bucket allows that one
-  # origin. review-api is a different surface with different callers (the public Firebase-hosted
-  # hazards-review app), so sharing one variable forced the bucket to trust Firebase/localhost
-  # origins it never serves — the reason a prior tightening showed up as drift instead of config.
   cors {
     origin          = var.review_bucket_cors_origins
     method          = ["GET", "HEAD"]

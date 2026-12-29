@@ -105,8 +105,7 @@ resource "google_cloud_run_v2_service" "review_serving" {
   # (someone ran a manual `gcloud run services update` for the scaling knob) — tofu doesn't set
   # any of these in config, so an un-targeted apply would otherwise "correct" them back to
   # null/0 and silently revert live scaling. Ignore them here so drift on this service can't ride
-  # along on an unrelated apply (e.g. review-api's WAREHOUSE_PUBLIC_BASE_URL depends on
-  # review_serving.uri, which pulls this resource into any apply that touches review-api).
+  # along on an unrelated apply.
   lifecycle {
     ignore_changes = [
       template[0].containers[0].image,

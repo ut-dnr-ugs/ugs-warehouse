@@ -1,6 +1,6 @@
 """Review STAC catalog API — lists the review catalog's items with SHORT-LIVED SIGNED URLs for their
-otherwise-private assets, so the public hazards-review app (ugs-map-viewer) can RENDER + comment on
-review data without the private review bucket being public.
+otherwise-private assets, so the review apps can RENDER + comment on review data without the private
+review bucket being public.
 
 Why signed URLs (not a proxy / not IAP): maplibre's PMTiles protocol and duckdb-wasm's GeoParquet range
 reads fetch cross-origin and can't cleanly attach an auth header. A signed URL is a *plain* URL, so both
@@ -8,11 +8,9 @@ reads fetch cross-origin and can't cleanly attach an auth header. A signed URL i
 private object storage with Range reads. Signing uses the runtime SA's own credentials via obstore
 (IAM signBlob on Cloud Run metadata creds — no key stored; the SA needs `iam.serviceAccounts.signBlob`).
 
-Auth (READ): any authenticated hazards-review user may VIEW review data — same policy as viewing review
-comments. `_author` (IAP header OR Firebase/Entra bearer) is the only gate; there is deliberately NO
-group/domain allow-list on reads. Review data is pre-publication, not confidential (ingest#195), and the
-product intent is that everyone who can reach the hazards-review route can see it. WRITE authorization
-(who may create/edit comments) is separate and lives in `comments._require_editor`.
+Auth: `comments._author` (the IAP-verified reviewer) is the only gate, same as review comments. IAP
+already limits the service to the review group; review data is pre-publication, not confidential
+(ingest#195).
 """
 from __future__ import annotations
 
@@ -172,7 +170,7 @@ def list_review_catalog(request: Request) -> dict:
     STAC layer pipeline. The caller refetches before `ttl_seconds` elapses to refresh the URLs.
     Any authenticated user may read (no allow-list) — viewing review data is open to all app users.
     """
-    _author(request)  # 401 if unauthenticated; write authz (comments) is gated separately
+    _author(request)  # 401 without an IAP identity
 
     collected = _collect_items()
 
