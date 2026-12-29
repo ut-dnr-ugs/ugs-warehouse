@@ -402,7 +402,7 @@ def write_summary(topic: Topic, con: duckdb.DuckDBPyConnection, view: str,
         return
     with tempfile.TemporaryDirectory() as tmp:
         local = os.path.join(tmp, os.path.basename(path))
-        cols = [f'"{c[0]}"' for c in con.execute(f"DESCRIBE {view}").fetchall() if c[0] != "geom"]
+        cols = ['"' + c[0].replace('"', '""') + '"' for c in con.execute(f"DESCRIBE {view}").fetchall() if c[0] != "geom"]
         con.execute(f"COPY (SELECT {', '.join(cols)} FROM {view}) TO '{local}' (FORMAT PARQUET, COMPRESSION ZSTD)")
         written["summary"] = gcs.upload(local, path, content_type=PARQUET_MIME,
                                         cache_control=gcs.CACHE_MUTABLE)
