@@ -115,12 +115,14 @@ def report(*, collection: str = "ugs-serving-topics") -> int:
             except Exception:  # noqa: BLE001
                 continue
             keys = set((item.get("assets") or {}).keys())
-            renders, _ = stac.renders_for_item(item, keys)
+            renders, _ = stac.renders_for_item(item, keys, coll_path=coll_path)
             plate_base = stac.plate_base_id(item)
-            # A plate may be bound under its pub's id; report that id as in scope, not an orphan.
-            if plate_base in man_ids:
-                scope_ids.add(plate_base)
-            style_id = iid if iid in man_ids else plate_base if plate_base in man_ids else None
+            raster_layer = stac.raster_layer_id(item, coll_path=coll_path)
+            # A plate may bind under its pub's id and a dated raster under its collection/layer id.
+            for alias in (plate_base, raster_layer):
+                if alias is not None and alias in man_ids:
+                    scope_ids.add(alias)
+            style_id = next((k for k in (iid, plate_base, raster_layer) if k is not None and k in man_ids), None)
             if renders:
                 matched.append(iid)
             elif style_id:
@@ -178,6 +180,7 @@ def restyle(*, collection: str = "ugs-serving-topics", refresh: bool = False,
             failures.append(f"{obj}: {type(e).__name__}: {e}")
             return False
         had = _clear_renders(item)
+        item["_collection_path"] = coll_path  # lets attach_renders verify ugs-rasters/ scope
         stac.attach_renders(item)  # re-match against the fresh manifest
         now = "ugs:renders" in stac.doc_fields(item)
         if not had and not now:
@@ -187,9 +190,9 @@ def restyle(*, collection: str = "ugs-serving-topics", refresh: bool = False,
                   + ("" if now else "  (style removed)"))
             return True
         if iid:
-            item["_collection_path"] = coll_path  # preserve nested layout on write
             stac.write_item(item)
         else:
+            item.pop("_collection_path", None)
             stac.update_collection(item, coll_path)
         print(f"  {'~' if had else '+'} {config.public_url(obj)}")
         return True
@@ -200,11 +203,12 @@ def restyle(*, collection: str = "ugs-serving-topics", refresh: bool = False,
 
     rebound_topics = [iid for (cp, iid), r in zip(tasks, results, strict=True)
                       if r and iid and cp.split("/")[0] == stac.SERVING_TOPICS_CATALOG]
-    if rebound_topics and not dry_run:
+    if rebound_topics and not dry_run and not config.IS_REVIEW_CATALOG:
         # A style change is a preview change. Every styled topic item in scope is rewritten, so in
         # practice a topic restyle always starts a run; its content-hash skip re-renders only what the
         # new styles affect. Started for all topics, not the rebound ids: an id list runs as a single
-        # task (core/jobs.py), and here it would name nearly every topic.
+        # task (core/jobs.py), and here it would name nearly every topic. Skipped for the review
+        # catalog, which has no topic-thumbs Cloud Run job.
         jobs.start_topic_thumbs()
     refresh, cdn_error = (False, None) if dry_run else _publish(rebound_topics, refresh)
     print(f"[restyle] {'would rebind' if dry_run else 'rebound'} {changed} item(s)"
@@ -251,8 +255,19 @@ def _raise_on_read_failures(failures: list[str]) -> None:
     raise RuntimeError(f"restyle could not read {len(failures)} object(s); first: {sorted(failures)[0]}")
 
 
+_RASTER_VERIFY_KEYS = ("colormap_name", "colormap", "rescale", "nodata", "legend")
+
+
+def _expected_verify_keys(want: dict) -> list[str]:
+    """Fields `_render_block` actually writes for `want` (vector omits falsy legend; raster uses `is not None`)."""
+    if str(want.get("kind") or "vector") == "raster":
+        return [k for k in _RASTER_VERIFY_KEYS if want.get(k) is not None]
+    return ["legend"] if want.get("legend") else []
+
+
 def _verify(groups: dict[str, list[str]]) -> list[str]:
-    """Re-read what we just wrote and diff each item's legend against the manifest.
+    """Re-read what we just wrote and diff each item's legend and raster render fields against the
+    manifest.
 
     The original failure mode was silent: the job bound a stale manifest, wrote it onto every item,
     and exited 0 — so the publish workflow went green while the catalog served old colors. Reading
@@ -261,16 +276,27 @@ def _verify(groups: dict[str, list[str]]) -> list[str]:
     manifest = {styles._entry_key(e): e for e in styles._manifest()}
     drifted: list[str] = []
     for coll_path, item_ids in groups.items():
+        is_raster_coll = coll_path.startswith(f"{stac.RASTER_CATALOG}/")
+        coll_leaf = coll_path.rsplit("/", 1)[-1] if is_raster_coll else ""
         for iid in sorted(item_ids):
-            want = manifest.get(iid)
-            if not want or not want.get("legend"):
+            # Short-circuit before any GCS GET when neither the item nor its raster layer has a manifest entry.
+            candidate = manifest.get(iid) or (manifest.get(coll_leaf) if coll_leaf else None)
+            if not candidate or not _expected_verify_keys(candidate):
                 continue
             try:
                 item = json.loads(gcs.get_bytes(stac.item_object_path(coll_path, iid)).decode())
             except Exception:  # noqa: BLE001 — an unreadable item isn't a drift signal
                 continue
-            got = ((item.get("properties") or {}).get("ugs:renders") or {}).get(str(want.get("render") or ""))
-            if got and got.get("legend") != want.get("legend"):
+            raster_layer = stac.raster_layer_id(item, coll_path=coll_path)
+            want = manifest.get(iid) or (manifest.get(raster_layer) if raster_layer else None)
+            if not want:
+                continue
+            checked_keys = _expected_verify_keys(want)
+            if not checked_keys:
+                continue
+            render_id = str(want.get("render") or "default")
+            got = ((item.get("properties") or {}).get("ugs:renders") or {}).get(render_id)
+            if got and any(got.get(k) != want.get(k) for k in checked_keys):
                 drifted.append(f"{coll_path}/{iid}")
     if drifted:
         print(f"[restyle] DRIFT — {len(drifted)} item(s) don't match the manifest after writing:")

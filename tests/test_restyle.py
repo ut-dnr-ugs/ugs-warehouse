@@ -333,3 +333,39 @@ def test_a_failed_cdn_invalidation_fails_the_restyle_after_its_writes(monkeypatc
         R.restyle()
     assert kicked == [None]
     assert cdn_calls == [("mark", ["enmin_ucrc_wells"]), "refresh"]
+
+
+def test_restyle_skips_topic_thumbs_on_review_catalog(monkeypatch):
+    monkeypatch.setattr(config, "IS_REVIEW_CATALOG", True)
+    kicked = _styled_wells(monkeypatch)
+    R.restyle()
+    assert kicked == []
+
+
+def test_restyle_rebinds_and_verifies_dated_raster_collection(monkeypatch):
+    store = _mem_gcs(monkeypatch)
+    _fake_manifest(monkeypatch, [{
+        "itemId": "hazards_insar_mask_all", "render": "default", "kind": "raster",
+        "assets": ["visual", "cog"],
+        "colormap": {"0": [0, 0, 0, 0], "2": [26, 150, 65, 255]},
+        "legend": [{"label": "Coherence >= 0.8", "color": "#1A9641", "value": "2"}],
+        "path": "styles/hazards_insar_mask_all/default.json",
+    }])
+    item = stac.build_item(
+        item_id="hazards_insar_mask_all_20261228",
+        collection="hazards_insar_mask_all",
+        collection_path="ugs-rasters/hazards_insar_mask_all",
+        geometry=None, bbox=[-114, 37, -109, 42], datetime_iso="2026-12-28T00:00:00Z",
+        properties={"title": "InSAR Coherence Mask"},
+        assets={
+            "cog": {"href": "h", "type": config.COG_MIME},
+            "visual": {"href": "v", "type": config.COG_MIME},
+        },
+    )
+    stac.write_item(item)
+
+    assert R.restyle(collection="ugs-rasters") == 1
+    assert R.report(collection="ugs-rasters") == 0
+    props = _props(store, "ugs-rasters/hazards_insar_mask_all", "hazards_insar_mask_all_20261228")
+    assert props["ugs:renders"]["default"]["colormap"]["2"] == [26, 150, 65, 255]
+    assert props["ugs:renders"]["default"]["legend"][0]["color"] == "#1A9641"

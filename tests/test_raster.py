@@ -268,3 +268,26 @@ def test_a_real_pixel_type_is_left_alone():
 
     assert props["data_type"] == "float32"
     assert "ugs:data_type" not in props
+
+
+def test_review_catalog_defaults_cog_prefix_to_review(monkeypatch):
+    from ugs_warehouse.core import config as core_config
+
+    monkeypatch.delenv("WAREHOUSE_RASTER_COG_PREFIX", raising=False)
+    monkeypatch.setattr(core_config, "IS_REVIEW_CATALOG", True)
+    r = _raster(layer="hazards_insar_mask_all", item_id="hazards_insar_mask_all_20261228",
+                collection="ugs-rasters/hazards_insar_mask_all")
+    assert r.cog_object_path == "review/cog/hazards_insar_mask_all/hazards_insar_mask_all_20261228.cog.tif"
+    assert r.webmercator_cog_object_path == "review/cog/hazards_insar_mask_all/hazards_insar_mask_all_20261228_3857.cog.tif"
+    assert r.thumb_object_path == "review/cog/hazards_insar_mask_all/hazards_insar_mask_all_20261228.thumb.png"
+
+
+def test_consume_respects_no_refresh(monkeypatch):
+    monkeypatch.setattr(consume.source, "fetch_record", lambda iid: _record(item_id=iid))
+    monkeypatch.setattr(consume, "promote", lambda rec: f"review/stac/ugs-rasters/slope/{rec['item_id']}.json")
+    refreshed: list[bool] = []
+    monkeypatch.setattr(consume.stac, "refresh_catalog", lambda **kw: refreshed.append(True))
+
+    path = consume.consume("slope_ofr123_20260601", refresh=False)
+    assert path is not None and path.endswith("slope_ofr123_20260601.json")
+    assert refreshed == []

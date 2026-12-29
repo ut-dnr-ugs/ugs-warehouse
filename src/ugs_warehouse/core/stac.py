@@ -560,9 +560,11 @@ def doc_fields(doc: dict) -> dict:
     return doc if doc.get("type") == "Collection" else doc.setdefault("properties", {})
 
 
-def renders_for_item(item: dict, asset_keys: set[str] | None = None) -> tuple[dict, dict | None]:
+def renders_for_item(item: dict, asset_keys: set[str] | None = None,
+                     *, coll_path: str | None = None) -> tuple[dict, dict | None]:
     """`styles.renders_for` for a STAC item or Collection. A publication's plate Item (`<SID>_plate`)
-    with no style of its own uses the style keyed by its publication's id. Layer Items match only
+    with no style of its own uses the style keyed by its publication's id; a dated raster edition
+    under `ugs-rasters/<layer>` falls back to its collection/layer id. Vector layer Items match only
     their own id. With no ugs-styles style at all, a doc that names a generated style
     (`GENERATED_STYLE`) uses that: an ugs-styles style always wins."""
     keys = set((item.get("assets") or {}).keys()) if asset_keys is None else asset_keys
@@ -570,10 +572,37 @@ def renders_for_item(item: dict, asset_keys: set[str] | None = None) -> tuple[di
     base = plate_base_id(item)
     if not result[0] and base is not None:
         result = styles.renders_for(base, keys)
+    raster_layer = raster_layer_id(item, coll_path=coll_path)
+    if not result[0] and raster_layer is not None:
+        result = styles.renders_for(raster_layer, keys)
     generated = doc_fields(item).get(GENERATED_STYLE)
     if not result[0] and isinstance(generated, str):
         result = styles.generated_renders(generated, keys)
     return result
+
+
+def raster_layer_id(item: dict, *, coll_path: str | None = None) -> str | None:
+    """The raster layer (collection id) a dated raster edition under `ugs-rasters/` falls back to
+    for styling, or None when `item` is not a `ugs-rasters` COG item or its id already equals its
+    collection id. Explicitly excludes publication items (`ugs:series_id`) and geologic-map mosaics."""
+    coll = item.get("collection")
+    if not isinstance(coll, str) or not coll or coll == item.get("id"):
+        return None
+    props = item.get("properties") or {}
+    if props.get("ugs:series_id"):
+        return None
+    path = coll_path or item.get("_collection_path")
+    if not isinstance(path, str) or not path.startswith(f"{RASTER_CATALOG}/"):
+        return None
+    assets = item.get("assets") or {}
+    has_cog = any(
+        isinstance(a, dict) and (
+            (k in ("cog", "visual") and "geotiff" in str(a.get("type") or "").lower())
+            or "cloud-optimized" in str(a.get("type") or "").lower()
+        )
+        for k, a in assets.items()
+    )
+    return coll if has_cog else None
 
 
 def plate_base_id(item: dict) -> str | None:

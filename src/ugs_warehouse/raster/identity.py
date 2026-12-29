@@ -11,12 +11,21 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from ..core import identifiers
+from ..core import config, identifiers
 
-# Raster *data* artifacts (the STAC catalog itself lives under core.config.STAC_PREFIX).
-# `cog/` matches the other artifact-type sinks (pmtiles/, geoparquet/, thumbs/, stac/) and the path
-# ugs-ingest #169 writes. Layout: <prefix>/<layer>/<item_id>.*
-COG_PREFIX = os.environ.get("WAREHOUSE_RASTER_COG_PREFIX", "cog")
+
+def _cog_prefix() -> str:
+    """Active COG prefix: explicit env override, else `review/cog` for review catalogs, else `cog`."""
+    env = (os.environ.get("WAREHOUSE_RASTER_COG_PREFIX") or "").strip("/")
+    if env:
+        return env
+    return "review/cog" if config.IS_REVIEW_CATALOG else "cog"
+
+
+def __getattr__(name: str) -> str:
+    if name == "COG_PREFIX":
+        return _cog_prefix()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass(frozen=True)
@@ -43,14 +52,14 @@ class Raster:
 
     @property
     def cog_object_path(self) -> str:
-        """`cog/<layer>/<item_id>.cog.tif`."""
-        return f"{COG_PREFIX}/{self.layer}/{self.item_id}.cog.tif"
+        """`<prefix>/<layer>/<item_id>.cog.tif`."""
+        return f"{_cog_prefix()}/{self.layer}/{self.item_id}.cog.tif"
 
     @property
     def webmercator_cog_object_path(self) -> str:
-        """`cog/<layer>/<item_id>_3857.cog.tif` — the derivative a web map can actually draw."""
-        return f"{COG_PREFIX}/{self.layer}/{self.item_id}_3857.cog.tif"
+        """`<prefix>/<layer>/<item_id>_3857.cog.tif` — the derivative a web map can actually draw."""
+        return f"{_cog_prefix()}/{self.layer}/{self.item_id}_3857.cog.tif"
 
     @property
     def thumb_object_path(self) -> str:
-        return f"{COG_PREFIX}/{self.layer}/{self.item_id}.thumb.png"
+        return f"{_cog_prefix()}/{self.layer}/{self.item_id}.thumb.png"
