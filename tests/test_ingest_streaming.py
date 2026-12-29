@@ -30,6 +30,7 @@ def test_streaming_path_runs_sinks_once():
          patch("ugs_warehouse.vector.sink_ducklake.write") as ducklake, \
          patch("ugs_warehouse.vector.sink_archive.write") as archive, \
          patch("ugs_warehouse.vector.sink_archive.write_geojson") as geojson, \
+         patch("ugs_warehouse.vector.sink_archive.write_summary"), \
          patch("ugs_warehouse.vector.sink_pmtiles.build") as pmtiles, \
          patch("ugs_warehouse.vector.sink_stac.write") as stac_write, \
          patch("ugs_warehouse.vector.related.resolve", return_value={}), \

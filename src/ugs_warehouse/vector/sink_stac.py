@@ -164,6 +164,11 @@ def published_geojson(topic: Topic) -> bool:
     return "geojson" in stac.prior_file_fields(collection_path(topic.schema), topic.stem)
 
 
+def published_summary(topic: Topic) -> bool:
+    """The published item lists the summary Parquet copy."""
+    return "summary" in stac.prior_file_fields(collection_path(topic.schema), topic.stem)
+
+
 def _assets(topic: Topic, con: duckdb.DuckDBPyConnection | None, view: str, pmtiles_url: str,
             rel: dict, file_meta: dict[str, gcs.FileMeta] | None) -> dict:
     """The item's assets, each stamped with this run's or the published file fields."""
@@ -207,6 +212,11 @@ def _assets(topic: Topic, con: duckdb.DuckDBPyConnection | None, view: str, pmti
     if ("geojson" in file_meta) if rewritten else ("geojson" in carried and gcs.exists(path)):
         assets["geojson"] = {"href": config.public_url(path), "type": sink_archive.GEOJSON_MIME,
                              "roles": ["data"], "title": "GeoJSON (small layers only)"}
+    path = config.summary_path(topic.stem)
+    if ("summary" in file_meta) if rewritten else ("summary" in carried and gcs.exists(path)):
+        assets["summary"] = {"href": config.public_url(path), "type": PARQUET_MIME,
+                             "roles": ["data", "summary"],
+                             "title": "Aspatial attributes and bounding boxes (no geometry)"}
     # DuckLake table locator — REVIEW CATALOG ONLY. It's a gs:// table id, not a fetchable object:
     # a browser can't open gs://, the bucket is private (IAM-gated), and even with the parquet
     # chunks a consumer can't materialise the table without the private DuckLake catalog DSN. So the

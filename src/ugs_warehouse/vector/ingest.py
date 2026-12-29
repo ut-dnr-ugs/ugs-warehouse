@@ -95,6 +95,8 @@ def _data_sinks(topic: Topic, con, view: str, written: dict[str, gcs.FileMeta]) 
         if "data" in written:
             sink_archive.write_overviews(topic, con, view, written,
                                          sink_stac.published_overviews(topic))
+            sink_archive.write_summary(topic, con, view, written,
+                                       sink_stac.published_summary(topic))
 
     def _geojson() -> None:
         if "data" in written:

@@ -980,8 +980,14 @@ def _asset_summaries(doc: dict) -> dict:
 
 
 def _web_map_links(doc: dict) -> list[dict]:
-    return [{kk: lnk[kk] for kk in ("rel", "href", "type", "pmtiles:layers") if lnk.get(kk) is not None}
-            for lnk in (doc.get("links") or []) if lnk.get("rel") in ("pmtiles", "cog")]
+    out: list[dict] = []
+    for lnk in doc.get("links") or []:
+        rel = lnk.get("rel")
+        if rel in ("pmtiles", "cog"):
+            out.append({k: lnk[k] for k in ("rel", "href", "type", "pmtiles:layers") if lnk.get(k) is not None})
+        elif rel == "related":
+            out.append({k: lnk[k] for k in ("rel", "href", "type", "id", "title") if lnk.get(k) is not None})
+    return out
 
 
 def _pub_item_index_entry(item: dict, coll: dict, *, prefix: str) -> dict:

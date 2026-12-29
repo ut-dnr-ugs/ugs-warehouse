@@ -385,6 +385,30 @@ def write_overviews(topic: Topic, con: duckdb.DuckDBPyConnection, view: str,
         raise RuntimeError(f"overview levels {failed} failed")
 
 
+SUMMARY_MIN_BYTES = 5_000_000
+
+
+def write_summary(topic: Topic, con: duckdb.DuckDBPyConnection, view: str,
+                  written: dict[str, gcs.FileMeta], listed: bool = False) -> None:
+    """Write `{stem}_summary.parquet` without `geom` when the archive is larger than
+    SUMMARY_MIN_BYTES, recording it in `written`. A smaller layer gets none, and its old file is
+    removed if the published item does not list it (`listed`), as write_geojson does."""
+    path = config.summary_path(topic.stem)
+    data_meta = written.get("data")
+    size = getattr(data_meta, "size", None)
+    if not isinstance(size, (int, float)) or size < SUMMARY_MIN_BYTES:
+        if not listed:
+            gcs.delete_many([path], strict=False)
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        local = os.path.join(tmp, os.path.basename(path))
+        cols = ['"' + c[0].replace('"', '""') + '"' for c in con.execute(f"DESCRIBE {view}").fetchall() if c[0] != "geom"]
+        con.execute(f"COPY (SELECT {', '.join(cols)} FROM {view}) TO '{local}' (FORMAT PARQUET, COMPRESSION ZSTD)")
+        written["summary"] = gcs.upload(local, path, content_type=PARQUET_MIME,
+                                        cache_control=gcs.CACHE_MUTABLE)
+    print(f"[{topic.fqn}] summary: {config.public_url(path)}")
+
+
 def write_geojson(topic: Topic, con: duckdb.DuckDBPyConnection, view: str,
                   written: dict[str, gcs.FileMeta], listed: bool = False) -> None:
     """Write `{stem}.geojson` when the archive is at most GEOJSON_MAX_BYTES, recording it in
