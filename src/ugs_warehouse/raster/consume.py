@@ -30,6 +30,7 @@ state, not the item body.
 """
 from __future__ import annotations
 
+import argparse
 import sys
 
 from ..core import config, gcs, stac
@@ -162,20 +163,48 @@ def promote(record: dict) -> str:
     )
 
 
-def consume(item_id: str) -> str | None:
-    """Trigger entry point (Pub/Sub promote → this): fetch the edition from raw.raster_catalog,
-    promote its COG + emit the STAC item, then refresh the catalog. Returns the item path, or None if
-    no such `item_id` (e.g. the edition isn't promoted to prod yet) so the caller can ack + skip.
-    Raises ValueError on a malformed item_id."""
+def consume(item_id: str, *, refresh: bool = True,
+            wait_s: float | None = REFRESH_WAIT_S,
+            raise_on_timeout: bool = False) -> str | None:
+    """Trigger entry point (Pub/Sub promote or CLI → this): fetch the edition from
+    raw.raster_catalog, promote its COG into the configured bucket (prod or review) + emit the STAC
+    item, then refresh the catalog. Returns the item path, or None if no such `item_id` so the
+    caller can ack + skip. Raises ValueError on a malformed item_id."""
     record = source.fetch_record(item_id)
     if record is None:
         return None
     path = promote(record)
-    # Inside a push request, so a short wait. The refresh that holds the lease may have listed
-    # before this item; the next one lists it (the nightly ingest at the latest).
+    if not refresh:
+        return path
+    # Inside a push request, use a short wait and tolerate lease contention (nightly ingest indexes).
+    # CLI callers pass `wait_s=None, raise_on_timeout=True` so they never exit 0 unindexed.
     try:
-        stac.refresh_catalog(wait_s=REFRESH_WAIT_S)
+        if wait_s is None:
+            stac.refresh_catalog()
+        else:
+            stac.refresh_catalog(wait_s=wait_s)
     except gcs.LeaseTimeout:
+        if raise_on_timeout:
+            raise
         print(f"[{item_id}] another catalog refresh is running; the next one indexes this item",
               file=sys.stderr)
     return path
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="Promote a staged COG from raw.raster_catalog into the configured warehouse bucket (prod or review)",
+    )
+    ap.add_argument("--item-id", required=True, help="raw.raster_catalog item_id to promote")
+    ap.add_argument("--no-refresh", action="store_true", help="skip core.stac.refresh_catalog() after promote")
+    args = ap.parse_args()
+    path = consume(args.item_id, refresh=not args.no_refresh, wait_s=None, raise_on_timeout=True)
+    if path is None:
+        print(f"[raster] no raw.raster_catalog row for {args.item_id}", file=sys.stderr)
+        return 1
+    print(f"[raster] promoted {args.item_id} -> {config.public_url(path)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

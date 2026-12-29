@@ -12,6 +12,11 @@ reads that registry per topic and emits two well-known vocabularies onto the top
     Placed on the asset that is the FK *source*. Not declared in stac_extensions (no schema to
     resolve) — a prefixed extra field is spec-legal without it.
   * STAC Table extension `table:columns` — standard column description for the related Parquet.
+  * A daily summary of an opted-in time-series child (`{child}_daily`): one row per parent and day,
+    the mean of each declared measure column, and `n_records`. A popup or chart reads this small
+    file; the raw child stays for downloads. Children opt in explicitly via `DAILY_SUMMARIES` so
+    non-time-series tables never publish unintended rollups, and the summary still requires at least
+    `_SUMMARY_MIN_RATIO` rows per parent-day so it is truly smaller.
 
 A foreign key is declared on the CHILD pointing at the parent (`targetDomainTopic`). So for a topic
 T being ingested we resolve, symmetrically by whether the other end is spatial:
@@ -37,13 +42,74 @@ import json
 import os
 import re
 import tempfile
+from contextlib import contextmanager
+from dataclasses import dataclass
 
 from ..core import config, gcs, identifiers, stac
-from . import sink_stac, source
-from .topics import Topic
+from . import ducklake, sink_archive, sink_stac, source
+from .topics import DUCKLAKE_SCHEMAS, Backend, Topic
 
 PARQUET_MIME = config.PARQUET_MIME
 _GEOM_RE = re.compile(r"geometr|geography", re.IGNORECASE)
+_TIME_RE = re.compile(r"^(date|timestamp)", re.IGNORECASE)
+_SAMPLE_ROWS = 20_000
+_SUMMARY_MIN_RATIO = 2
+SUMMARY_SUFFIX = "_daily"
+COUNT_COLUMN = "n_records"
+
+
+@dataclass(frozen=True)
+class DailySummarySpec:
+    """Explicit opt-in for publishing a `{child}_daily` daily-mean rollup asset.
+
+    Kept declarative rather than inferred from column types so non-time-series tables with ETL
+    timestamps (e.g. `loaddate`) or Esri `NUMERIC(38,8)` IDs never silently publish invalid AVG()
+    rollups, and additive series that require SUM instead of AVG are never mis-aggregated.
+    """
+
+    time_column: str
+    measures: tuple[str, ...]
+    method: str = "mean"
+
+
+DAILY_SUMMARIES: dict[str, DailySummarySpec] = {
+    "gw_reading": DailySummarySpec(
+        time_column="readingdate",
+        measures=(
+            "measuredlevel",
+            "temperature",
+            "measureddtw",
+            "driftcorrection",
+            "waterelevation",
+            "conductivity",
+        ),
+    ),
+    "gw_flow": DailySummarySpec(
+        time_column="flowdate",
+        measures=("discharge",),
+    ),
+    "ufn_readings": DailySummarySpec(
+        time_column="ts_utc",
+        measures=(
+            "FC_mass",
+            "LE",
+            "H",
+            "NETRAD",
+            "SW_IN",
+            "SW_OUT",
+            "LW_IN",
+            "LW_OUT",
+            "G",
+            "TA_1_1_1",
+            "T_SONIC",
+            "RH_1_1_1",
+            "VPD",
+            "PA",
+            "WS",
+            "USTAR",
+        ),
+    ),
+}
 
 
 def _q(s: str) -> str:
@@ -139,23 +205,191 @@ def _table_columns(business_schema: dict) -> list[dict]:
     return cols
 
 
+def _ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _is_text(col_type: str) -> bool:
+    """True for Postgres text/varchar types reported by DuckDB's DESCRIBE."""
+    t = str(col_type).upper()
+    return t.startswith("VARCHAR") or t == "TEXT"
+
+
+def _sort_columns(rel: dict, types: dict[str, str]) -> list[str]:
+    """The child's FK columns, then its first date/timestamp column in table ordinal order.
+
+    Takes `types` from DESCRIBE rather than `business_schema` because Postgres `jsonb` orders keys
+    by length then name, so shorter audit columns (e.g. `loaddate`) would beat `readingdate` and a
+    stale registry column could shadow the real timestamp column.
+    """
+    fk = [c for c in _cols(rel, "source") if c in types]
+    when = next((n for n, t in types.items()
+                 if n not in fk and _TIME_RE.match(str(t))),
+                None)
+    return fk + ([when] if when else [])
+
+
+def _child_table(child_topic: str, backend: Backend) -> str:
+    """Physical table name: bare `child_topic` in DuckLake, `{child_topic}_current` in Postgres."""
+    return child_topic if backend == "ducklake" else f"{child_topic}_current"
+
+
+def _catalog_alias(backend: Backend) -> str:
+    return ducklake.CATALOG_ALIAS if backend == "ducklake" else source.PG_ALIAS
+
+
+def _ducklake_child_exists(con, schema: str, child_topic: str) -> bool:
+    """True when `child_topic` lives in a Lane B DuckLake schema (`DUCKLAKE_SCHEMAS`).
+
+    When DuckLake is configured (`CATALOG_DSN` set), attach/query errors propagate instead of
+    silently falling back to Postgres so a DuckLake outage surfaces directly rather than as a
+    misleading missing `_current` table.
+    """
+    if schema not in DUCKLAKE_SCHEMAS or not ducklake.CATALOG_DSN:
+        return False
+    alias = ducklake.attach(con)
+    row = con.execute(
+        "SELECT 1 FROM information_schema.tables "
+        "WHERE table_catalog = ? AND table_schema = ? AND table_name = ?",
+        [alias, schema, child_topic],
+    ).fetchone()
+    return row is not None
+
+
+def _child_select(schema: str, table: str, order: list[str], text: frozenset[str] = frozenset(),
+                  limit: int | None = None, *, backend: Backend = "postgres") -> str:
+    """SELECT of a child table sorted for FK + time row-group pruning.
+
+    On Postgres, text keys sort with `COLLATE "C"` (the byte order of Parquet min/max stats).
+    On DuckLake (DuckDB), default VARCHAR ordering is already binary/bytewise and `COLLATE "C"`
+    does not exist, so collation is omitted.
+    """
+    fqn = (f"{_ident(ducklake.CATALOG_ALIAS)}.{_ident(schema)}.{_ident(table)}"
+           if backend == "ducklake" else f"{_ident(schema)}.{_ident(table)}")
+    sql = f"SELECT * FROM {fqn}"
+    if order:
+        if backend == "postgres":
+            sql += " ORDER BY " + ", ".join(
+                _ident(c) + (' COLLATE "C"' if c in text else "") for c in order)
+        else:
+            sql += " ORDER BY " + ", ".join(_ident(c) for c in order)
+    return sql + (f" LIMIT {limit}" if limit else "")
+
+
+def _rows_per_group(con, schema: str, table: str, backend: Backend = "postgres") -> int:
+    """Rows per group near sink_archive's byte target, from the average JSON width of a sample.
+    JSON runs several times the zstd size, so groups land near 1-2 MB on disk.
+
+    Uses `__ugs_row` (not a single-letter alias like `u`) because DuckDB binds unquoted names
+    case-insensitively to columns before table aliases — an eddy-covariance `U` wind column
+    would shadow `u` and make `to_json(u)` return NULL.
+    """
+    sample = _child_select(schema, table, [], limit=_SAMPLE_ROWS, backend=backend)
+    if backend == "ducklake":
+        row = con.execute(f"SELECT avg(len(to_json(__ugs_row))) FROM ({sample}) __ugs_row").fetchone()
+    else:
+        row = con.execute("SELECT avg(len(to_json(__ugs_row))) FROM postgres_query(?, ?) __ugs_row",
+                          [source.PG_ALIAS, sample]).fetchone()
+    return _rows_for_width(float(row[0] or 0) if row else 0.0)
+
+
+def _rows_for_width(per_row: float) -> int:
+    if per_row <= 0:
+        return sink_archive.ROW_GROUP_MAX
+    return max(sink_archive.ROW_GROUP_MIN,
+               min(sink_archive.ROW_GROUP_MAX, int(sink_archive.TARGET_ROW_GROUP_BYTES / per_row)))
+
+
+def _layout(con, schema: str, table: str, rel: dict, backend: Backend = "postgres"
+            ) -> tuple[dict[str, str], list[str], frozenset[str]]:
+    """The child's real column types (not the registry's: a stale registry column must not fail
+    the COPY), its sort columns that exist, and which of those are text."""
+    alias = _catalog_alias(backend)
+    types = dict(con.execute(
+        f'SELECT column_name, column_type FROM (DESCRIBE {alias}."{schema}"."{table}")'
+    ).fetchall())
+    order = _sort_columns(rel, types)
+    return types, order, frozenset(c for c in order if _is_text(types[c]))
+
+
+def _attach_ducklake_checked(con) -> str:
+    """Attach DuckLake, raising RuntimeError (not SystemExit) if CATALOG_DSN is unset."""
+    if not ducklake.CATALOG_DSN:
+        raise RuntimeError("DUCKLAKE_CATALOG_DSN is not set")
+    return ducklake.attach(con)
+
+
+@contextmanager
+def _ducklake_temp_dir(con, tmp: str):
+    """Point DuckDB spill files at `tmp` for the duration of a sort, then reset before `tmp` vanishes."""
+    con.execute(f"SET temp_directory = {_q(tmp)};")
+    try:
+        yield
+    finally:
+        con.execute("RESET temp_directory;")
+
+
+def _copy_summary_query(con, select: str, first: str, tmp: str, backend: Backend) -> None:
+    if backend == "ducklake":
+        con.execute("SET TimeZone = 'UTC';")
+        with _ducklake_temp_dir(con, tmp):
+            con.execute(f"COPY ({select}) TO '{first}' (FORMAT PARQUET, COMPRESSION ZSTD)")
+    else:
+        con.execute(
+            f"COPY (SELECT * FROM postgres_query({_q(source.PG_ALIAS)}, {_q(select)})) "
+            f"TO '{first}' (FORMAT PARQUET, COMPRESSION ZSTD)"
+        )
+
+
+def _summary_select(schema: str, table: str, keys: list[str], when: str, measures: list[str],
+                    text: frozenset[str], *, backend: Backend = "postgres") -> str:
+    """Daily mean per parent, sorted like the raw child so the FK prunes."""
+    k = ", ".join(_ident(c) for c in keys)
+    day = f"date_trunc('day', {_ident(when)})::date"
+    means = "".join(f", avg({_ident(c)})::double precision AS {_ident(c)}" for c in measures)
+    if backend == "ducklake":
+        fqn = f"{_ident(ducklake.CATALOG_ALIAS)}.{_ident(schema)}.{_ident(table)}"
+        order = k
+    else:
+        fqn = f"{_ident(schema)}.{_ident(table)}"
+        order = ", ".join(_ident(c) + (' COLLATE "C"' if c in text else "") for c in keys)
+    return (f"SELECT {k}, {day} AS {_ident(when)}{means}, count(*)::int AS {COUNT_COLUMN} "
+            f"FROM {fqn} WHERE {_ident(when)} IS NOT NULL "
+            f"GROUP BY {k}, {day} ORDER BY {order}, {day}")
+
+
 def _materialize_child(con, child_topic: str, schema: str, display: str | None,
-                       rel: dict, business_schema: dict, parent_stem: str) -> dict | None:
-    """Archive an aspatial related `_current` table (incoming child or outgoing lookup target) to CDN
-    Parquet; return its related STAC asset."""
-    table = f"{child_topic}_current"
+                       rel: dict, business_schema: dict, parent_stem: str,
+                       backend: Backend = "postgres") -> dict | None:
+    """Archive an aspatial related table (Postgres `_current` or Lane B DuckLake) to CDN Parquet;
+    return its related STAC asset."""
+    table = _child_table(child_topic, backend)
     path = f"{config.ARCHIVE_PREFIX}/{parent_stem}/related/{child_topic}.parquet"
     try:
         # Both come from raw.schema_registry and are interpolated below. `resolve`'s docstring
         # claims domain_topic is validated upstream; nothing here enforces that.
         identifiers.require_identifier("related schema", schema)
         identifiers.require_identifier("related child_topic", child_topic)
+        if backend == "ducklake":
+            _attach_ducklake_checked(con)
         with tempfile.TemporaryDirectory() as tmp:
             local = os.path.join(tmp, f"{table}.parquet")
-            con.execute(
-                f'COPY (SELECT * FROM {source.PG_ALIAS}."{schema}"."{table}") '
-                f"TO '{local}' (FORMAT PARQUET, COMPRESSION ZSTD)"
-            )
+            rows = _rows_per_group(con, schema, table, backend=backend)
+            types, order, text = _layout(con, schema, table, rel, backend=backend)
+            select = _child_select(schema, table, order, text, backend=backend)
+            if backend == "ducklake":
+                con.execute("SET TimeZone = 'UTC';")
+                with _ducklake_temp_dir(con, tmp):
+                    con.execute(
+                        f"COPY ({select}) TO '{local}' "
+                        f"(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE {rows})"
+                    )
+            else:
+                # postgres_query is one ordered stream and COPY keeps insertion order, so the sort holds.
+                con.execute(
+                    f"COPY (SELECT * FROM postgres_query({_q(source.PG_ALIAS)}, {_q(select)})) "
+                    f"TO '{local}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE {rows})"
+                )
             meta = gcs.upload(local, path, content_type=PARQUET_MIME, cache_control=gcs.CACHE_MUTABLE)
     except Exception as e:  # noqa: BLE001 — related data is best-effort; never sink the parent
         print(f"[{parent_stem}] related '{child_topic}' ({schema}.{table}) SKIP: {e}")
@@ -176,6 +410,89 @@ def _materialize_child(con, child_topic: str, schema: str, display: str | None,
     return asset
 
 
+def _materialize_summary(con, child_topic: str, schema: str, display: str | None,
+                         rel: dict, parent_stem: str,
+                         backend: Backend = "postgres") -> dict | None:
+    """The daily summary of an opted-in time-series child as a related STAC asset, or None when
+    the child is not opted in via `DAILY_SUMMARIES`, its configured columns/FK are incomplete, or
+    there are too few rows per parent-day for a summary to be smaller."""
+    spec = DAILY_SUMMARIES.get(child_topic)
+    if spec is None:
+        return None
+    table = _child_table(child_topic, backend)
+    key = f"{child_topic}{SUMMARY_SUFFIX}"
+    path = f"{config.ARCHIVE_PREFIX}/{parent_stem}/related/{key}.parquet"
+    try:
+        identifiers.require_identifier("related schema", schema)
+        identifiers.require_identifier("related child_topic", child_topic)
+        if backend == "ducklake":
+            _attach_ducklake_checked(con)
+        types, _order, text = _layout(con, schema, table, rel, backend=backend)
+        fk_cols = _cols(rel, "source")
+        keys = [c for c in fk_cols if c in types]
+        if not keys or len(keys) != len(fk_cols):
+            return None
+        when = spec.time_column
+        # A DATE child is already daily; only a timestamp has days to fold.
+        if when not in types or not str(types[when]).upper().startswith("TIMESTAMP"):
+            return None
+        measures = [c for c in spec.measures
+                    if c in types and c not in keys and c != when and c != COUNT_COLUMN]
+        if not measures:
+            return None
+        with tempfile.TemporaryDirectory() as tmp:
+            local = os.path.join(tmp, f"{key}.parquet")
+            first = os.path.join(tmp, f"{key}.first.parquet")
+            select = _summary_select(schema, table, keys, when, measures, text, backend=backend)
+            _copy_summary_query(con, select, first, tmp, backend)
+            days, records = con.execute(
+                f"SELECT count(*), coalesce(sum({COUNT_COLUMN}), 0) FROM read_parquet('{first}')").fetchone()
+            if not days or records / days < _SUMMARY_MIN_RATIO:
+                return None
+            # Sampling the width in Postgres would run the whole aggregate twice; the summary is
+            # small, so measure it here and rewrite only when it spans more than one row group.
+            width = con.execute(
+                f"SELECT avg(len(to_json(__ugs_row))) FROM (SELECT * FROM read_parquet('{first}') "
+                f"LIMIT {_SAMPLE_ROWS}) __ugs_row"
+            ).fetchone()
+            rows = _rows_for_width(float(width[0] or 0) if width else 0.0)
+            if days <= rows:
+                upload_path = first
+            else:
+                con.execute(f"COPY (SELECT * FROM read_parquet('{first}')) TO '{local}' "
+                            f"(FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE {rows})")
+                if os.path.exists(first):
+                    os.unlink(first)
+                upload_path = local
+            meta = gcs.upload(upload_path, path, content_type=PARQUET_MIME, cache_control=gcs.CACHE_MUTABLE)
+    except Exception as e:  # noqa: BLE001 — a summary is best-effort; the raw child still ships
+        print(f"[{parent_stem}] related '{key}' ({schema}.{table}) SKIP: {e}")
+        return None
+    title = stac.human_title(display) or stac.prettify(child_topic)
+    asset = {
+        "href": config.public_url(path),
+        "type": PARQUET_MIME,
+        "roles": ["data", "related"],
+        "title": f"{title} (daily mean)",
+        "description": (f"One row per {', '.join(keys)} and day: the mean of each measured column and "
+                        f"{COUNT_COLUMN}, the readings in that day. The full readings are in "
+                        f"`{child_topic}`."),
+        "ugs:summary": {"of": child_topic, "period": "P1D", "method": spec.method,
+                        "count_column": COUNT_COLUMN},
+        "table:row_count": int(days),
+        **stac.file_fields(meta),
+    }
+    fk = _foreign_key(rel)
+    if fk:
+        asset["ugs:foreign_keys"] = [fk]
+    asset["table:columns"] = (
+        [{"name": c, "type": stac.table_type(types[c])} for c in keys]
+        + [{"name": when, "type": "date"}]
+        + [{"name": c, "type": "number", "description": f"Daily mean of {c}"} for c in measures]
+        + [{"name": COUNT_COLUMN, "type": "integer", "description": "Readings in the day"}])
+    return asset
+
+
 def _add_lookup(con, result: dict, target: str, meta: dict, rel: dict, stem: str) -> None:
     """Materialise a geometry-less outgoing target once; later FKs to it extend that asset."""
     inv = _inverted_rel(rel, stem)
@@ -185,8 +502,11 @@ def _add_lookup(con, result: dict, target: str, meta: dict, rel: dict, stem: str
         if fk:
             existing.setdefault("ugs:foreign_keys", []).append(fk)
     else:
+        lookup_backend: Backend = (
+            "ducklake" if _ducklake_child_exists(con, meta["schema"], target) else "postgres"
+        )
         asset = _materialize_child(con, target, meta["schema"], meta["display"],
-                                   inv, meta["business_schema"], stem)
+                                   inv, meta["business_schema"], stem, backend=lookup_backend)
         if asset:
             result["assets"][target] = asset
 
@@ -245,10 +565,15 @@ def _add_child(con, topic: Topic, stem: str, result: dict, row: tuple) -> None:
             return
         result["links"].append(_related_link(child_topic, tgt_schema, display))
         return
+    child_backend: Backend = "ducklake" if _ducklake_child_exists(con, tgt_schema, child_topic) else "postgres"
     asset = _materialize_child(con, child_topic, tgt_schema, display, rel,
-                               business_schema, stem)
+                               business_schema, stem, backend=child_backend)
     if asset:
         result["assets"][child_topic] = asset
+        summary = _materialize_summary(con, child_topic, tgt_schema, display, rel, stem,
+                                       backend=child_backend)
+        if summary:
+            result["assets"][child_topic + SUMMARY_SUFFIX] = summary
 
 
 def _incoming(con, topic: Topic, stem: str, result: dict) -> None:

@@ -148,11 +148,17 @@ def topic_thumbnail_path(stem: str) -> str:
 # STAC emit and attaches a `renders` block by item id (docs/STYLING.md). Graceful: unreachable
 # manifest -> no renders.
 STYLES_CDN_BASE = os.environ.get(
-    "STYLES_CDN_BASE", f"{PUBLIC_BASE_URL}/styles",
+    "STYLES_CDN_BASE",
+    "https://maps-assets.geology.utah.gov/styles" if IS_REVIEW_CATALOG else f"{PUBLIC_BASE_URL}/styles",
 ).rstrip("/")
 STYLES_INDEX_URL = os.environ.get("STYLES_INDEX_URL", f"{STYLES_CDN_BASE}/index.json")
 # The manifest as a GCS object — the authoritative copy, of which STYLES_INDEX_URL is a CACHED view.
 # ugs-styles' publish rsyncs here and then immediately triggers our rebind, so the CDN edge can
 # still be serving the pre-publish manifest when we read it; binding that copy writes a stale legend
 # onto every item we touch, and the job reports success while doing it. Read the object instead.
+# Styles always live in the public CDN bucket, even when this process writes the review bucket.
+STYLES_BUCKET = os.environ.get(
+    "STYLES_BUCKET",
+    "ut-dnr-ugs-maps-prod-public" if IS_REVIEW_CATALOG else BUCKET,
+)
 STYLES_INDEX_OBJECT = os.environ.get("STYLES_INDEX_OBJECT", "styles/index.json")

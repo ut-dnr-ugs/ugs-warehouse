@@ -243,7 +243,12 @@ def _overview_table(con: duckdb.DuckDBPyConnection, view: str, tolerance: float)
     under the tolerance both ways, is drawn as at most a pixel: one per tolerance cell is kept, so
     a dense field of them still shows. A polygon narrower than the tolerance (2 * area / perimeter),
     a stream channel say, folds into a straight dash at the full tolerance, so it gets a quarter of
-    it. A shape ST_Simplify collapses keeps its topology instead."""
+    it. A shape ST_Simplify collapses keeps its topology instead.
+
+    Both simplifiers can still make a valid ring invalid: ST_SimplifyPreserveTopology has a known
+    GEOS edge case where a concave shell's edge sweeps past a small interior hole (the thin branch
+    hits this on real data; plain ST_Simplify can too). The result is validated before it is kept,
+    so every level, not only the merge, ships a geometry `ST_Union_Agg` can consume."""
     t = float(tolerance)
     speck = f"ST_XMax(geom) - ST_XMin(geom) < {t} AND ST_YMax(geom) - ST_YMin(geom) < {t}"
     thin = f"ST_Dimension(geom) = 2 AND 2 * ST_Area(geom) < {t} * ST_Perimeter(geom)"
@@ -253,12 +258,15 @@ def _overview_table(con: duckdb.DuckDBPyConnection, view: str, tolerance: float)
                 f"GROUP BY floor(ST_XMin(geom) / {t}), floor(ST_YMin(geom) / {t})")
     # The speck filter is a join, which does not keep row order; feature_id is the hilbert order.
     con.execute(
-        f"CREATE OR REPLACE TEMP TABLE {view}_overview AS SELECT * EXCLUDE (_simple) REPLACE ("
-        f"CASE WHEN {thin} THEN ST_SimplifyPreserveTopology(geom, {t / 4}) "
+        f"CREATE OR REPLACE TEMP TABLE {view}_overview AS SELECT * EXCLUDE (_simple, _picked) "
+        f"REPLACE (CASE WHEN NOT ST_IsValid(_picked) THEN "
+        f"ST_CollectionExtract(ST_MakeValid(_picked), ST_Dimension(geom) + 1) ELSE _picked END "
+        f"AS geom) "
+        f"FROM (SELECT *, CASE WHEN {thin} THEN ST_SimplifyPreserveTopology(geom, {t / 4}) "
         f"WHEN ST_IsEmpty(_simple) THEN ST_SimplifyPreserveTopology(geom, {t}) "
-        f"ELSE _simple END AS geom) "
+        f"ELSE _simple END AS _picked "
         f"FROM (SELECT *, CASE WHEN {thin} THEN NULL ELSE ST_Simplify(geom, {t}) END AS _simple "
-        f"FROM {view} WHERE NOT ({speck}) OR feature_id IN (SELECT feature_id FROM {view}_specks)) "
+        f"FROM {view} WHERE NOT ({speck}) OR feature_id IN (SELECT feature_id FROM {view}_specks))) "
         f"WHERE NOT ST_IsEmpty(geom) ORDER BY feature_id")
     con.execute(f"DROP TABLE {view}_specks")
     return f"{view}_overview"
@@ -275,13 +283,18 @@ def _merge_class(item_id: str) -> str | None:
 
 def _merge(con: duckdb.DuckDBPyConnection, table: str, tolerance: float, by: str) -> None:
     """Replace `table`'s features of one class in each block with one shape, which keeps the
-    attributes of the largest."""
+    attributes of the largest.
+
+    `table` has already been through `_overview_table`, which validates its own output, so this is
+    belt-and-suspenders: `ST_Union_Agg` raises on invalid input, and `_merge` has no other caller
+    whose geometry is guaranteed valid."""
     b = tolerance * MERGE_BLOCK_PX
     cls = ', "' + by.replace('"', '""') + '"' if by else ""
     con.execute(
         f"CREATE OR REPLACE TEMP TABLE {table}_merged AS SELECT arg_max(feature_id, "
         f"ST_XMax(geom) - ST_XMin(geom) + ST_YMax(geom) - ST_YMin(geom)) AS feature_id, "
-        f"ST_Union_Agg(geom) AS _merged FROM {table} "
+        f"ST_Union_Agg(ST_CollectionExtract(ST_MakeValid(geom), ST_Dimension(geom) + 1)) "
+        f"AS _merged FROM {table} "
         f"GROUP BY floor(ST_XMin(geom) / {b}), floor(ST_YMin(geom) / {b}){cls}")
     con.execute(
         f"CREATE TEMP TABLE {table}_out AS SELECT * EXCLUDE (_merged) REPLACE (_merged AS geom) "
