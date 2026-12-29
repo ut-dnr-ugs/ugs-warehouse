@@ -132,6 +132,12 @@ def overview_path(stem: str, level: int) -> str:
     return f"{ARCHIVE_PREFIX}/{stem}/{stem}_overview_{level}.parquet"
 
 
+def summary_path(stem: str) -> str:
+    """The topic's aspatial attributes-only Parquet (no geom), written for heavy polygon layers
+    (vector/sink_archive.py)."""
+    return f"{ARCHIVE_PREFIX}/{stem}/{stem}_summary.parquet"
+
+
 def geojson_path(stem: str) -> str:
     """The topic's GeoJSON copy, written beside a small archive (vector/sink_archive.py)."""
     return f"{ARCHIVE_PREFIX}/{stem}/{stem}.geojson"

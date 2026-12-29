@@ -279,3 +279,26 @@ def test_the_repairs_are_dropped_after_the_levels(uploads):
                        "UNION ALL SELECT view_name FROM duckdb_views() WHERE view_name LIKE 'v\\_%' "
                        "ESCAPE '\\'").fetchall()
     assert left == [], left
+
+
+def test_write_summary_skips_small_layers(monkeypatch, uploads):
+    con = duckdb.connect()
+    con.execute("CREATE TABLE v AS SELECT 1 AS id, 'a' AS name")
+    written = {"data": gcs.FileMeta(100)}  # under 5 MB
+    sink_archive.write_summary(TOPIC, con, "v", written)
+    assert "summary" not in written
+
+
+def test_write_summary_exports_aspatial_parquet(monkeypatch, uploads):
+    con = duckdb.connect()
+    con.execute("INSTALL spatial; LOAD spatial;")
+    con.execute("CREATE TABLE v AS SELECT 1 AS id, 'a' AS name, ST_Point(0, 0) AS geom")
+    written = {"data": gcs.FileMeta(10**7)}  # 10 MB
+    sink_archive.write_summary(TOPIC, con, "v", written)
+    assert "summary" in written
+    path = sink_archive.config.summary_path(TOPIC.stem)
+    uploaded = uploads["upload"][path]
+    summary_cols = [c[0] for c in duckdb.connect().execute(f"DESCRIBE SELECT * FROM read_parquet('{uploaded}')").fetchall()]
+    assert "geom" not in summary_cols
+    assert "id" in summary_cols
+    assert "name" in summary_cols
