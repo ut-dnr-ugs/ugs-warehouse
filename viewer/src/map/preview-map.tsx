@@ -1,7 +1,8 @@
 // Cross-boundary state for the item-detail preview map: what to draw, where to portal it, and the
 // wires the table shares with it. The maplibre half is `preview-map-gl.tsx`, loaded on first spec —
 // this module carries no map code, so the catalog and doc views never pay for one.
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import type { MapRef } from "react-map-gl/maplibre";
 import type { IdentifyResult } from "./identify";
 import { type FocusSel, type MapPick, nextPick } from "./map-model";
 import { type PreviewSpec, type Renders, specItemId } from "./preview-spec";
@@ -36,6 +37,8 @@ type Ctx = {
   // Which `ugs:renders` entry the "Symbolize by" picker is on, so the endpoints panel can hand out
   // the style/ArcGIS URL for the symbology you are looking at rather than the first one.
   render: string;
+  // The preview's visible extent, read when asked ("Use map view"), so panning costs no render.
+  readViewBounds: () => [number, number, number, number] | null;
 };
 const PreviewMapCtx = createContext<Ctx | null>(null);
 
@@ -43,6 +46,16 @@ export function usePreviewMap(): Ctx {
   const c = useContext(PreviewMapCtx);
   if (!c) throw new Error("usePreviewMap must be used within <PreviewMapProvider>");
   return c;
+}
+
+/** Reads the preview's extent, or null outside a provider (the Export panel also renders without a map). */
+export const useReadViewBounds = () => useContext(PreviewMapCtx)?.readViewBounds ?? null;
+
+// Four decimals is about 10 m, plenty for a clip, and keeps the URL short.
+function viewBoundsOf(map: MapRef | null): [number, number, number, number] | null {
+  const b = map?.getMap().getBounds();
+  const r = (n: number) => Math.round(n * 1e4) / 1e4;
+  return b ? [r(b.getWest()), r(b.getSouth()), r(b.getEast()), r(b.getNorth())] : null;
 }
 
 // Held as one value, exposed as the derived `selectedFeature` + `featureRelated` pair so consumers
@@ -66,6 +79,8 @@ export function PreviewMapProvider({ children }: { children: React.ReactNode }) 
   const [identify, setIdentify] = usePerItem<IdentifyResult | null>(itemId, null);
   const clearIdentify = useCallback(() => setIdentify(null), [setIdentify]);
   const [mapMismatch, setMapMismatch] = usePerItem(itemId, false);
+  const mapRef = useRef<MapRef>(null);
+  const readViewBounds = useCallback(() => viewBoundsOf(mapRef.current), []);
   const reportMismatch = useCallback(() => setMapMismatch(true), [setMapMismatch]);
 
   // Owned here, not mirrored up out of the map: the endpoints panel hands out the URL for the
@@ -87,11 +102,11 @@ export function PreviewMapProvider({ children }: { children: React.ReactNode }) 
       setSpec, registerSlot, focus, setFocus, pick, onFeatureClick,
       featureRelated: sel?.related ?? null, openRelated, clearRelated,
       selectedFeature: sel?.feature ?? null, selectFeature, clearSelection, render, mapMismatch,
-      identify, setIdentify, clearIdentify,
+      identify, setIdentify, clearIdentify, readViewBounds,
     }),
     [
       setSpec, focus, setFocus, pick, registerSlot, onFeatureClick, sel, openRelated, clearRelated,
-      selectFeature, clearSelection, render, mapMismatch, identify, setIdentify, clearIdentify,
+      selectFeature, clearSelection, render, mapMismatch, identify, setIdentify, clearIdentify, readViewBounds,
     ],
   );
 
@@ -101,7 +116,8 @@ export function PreviewMapProvider({ children }: { children: React.ReactNode }) 
       {armed && (
         <Suspense fallback={null}>
           <PreviewMapGL spec={spec} slotEl={slotEl} focus={focus} onFeatureClick={onFeatureClick} onMismatch={reportMismatch}
-            onFeatureSelect={selectFeature} onClearSelection={clearSelection} onIdentify={setIdentify} renders={renders} sel={render} onSel={setChosen} />
+            onFeatureSelect={selectFeature} onClearSelection={clearSelection} onIdentify={setIdentify} renders={renders} sel={render} onSel={setChosen}
+            mapRef={mapRef} />
         </Suspense>
       )}
     </PreviewMapCtx.Provider>

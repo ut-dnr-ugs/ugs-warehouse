@@ -37,6 +37,9 @@ export const qk = {
 
   // Tabular data (duckdb-wasm over parquet)
   parquetTypes: (href: string) => ["parquet-types", href] as const,
+  // A second click on the same export reuses the pre-flight instead of reading the file again.
+  exportPreflight: (href: string, fmt: string, clip?: readonly number[]):
+    readonly [string, string, string, readonly number[] | null] => ["export-preflight", href, fmt, clip ?? null],
   parquetPage: (href: string, parts: readonly unknown[]) => ["parquet-page", href, ...parts],
   featureRelated: (href: string, childField: string, value: string) =>
     ["feature-card-related", href, childField, value] as const,

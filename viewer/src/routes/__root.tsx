@@ -2,12 +2,14 @@
 //   c/i  selected collection / item      l  active layer ids      s  series selection
 //   sheet  the phone map sheet (map-model parseSheet)      terrain  the item preview's 3D terrain
 //   cube  each datacube's variable + steps (zarr/cube-picks); rides along between catalog and map
+//   crs/clip  the Export panel's output CRS and [w,s,e,n] clip, for the item they were set on
 // Any other param (catalog, m, ftsdb, vssdb, models, extrepo, features, and the Discover filter
 // keys) passes through untouched so override and deep links keep working.
 import type { QueryClient } from "@tanstack/react-query";
 import { createRootRouteWithContext, Link } from "@tanstack/react-router";
 
 import { AppLayout } from "@/app";
+import { toBbox } from "@/lib/bbox";
 
 // The index signature is the passthrough contract, and it is what lets `useSearch` stay typed
 // without a cast: the four known keys are narrowed, everything else survives as unknown.
@@ -21,10 +23,14 @@ type ViewerSearch = {
   cube?: string;
   op?: string;
   hide?: string;
+  crs?: number;
+  clip?: [number, number, number, number];
   [key: string]: unknown;
 };
 
 const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+const epsg = (v: unknown) =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1024 && v <= 999999 ? v : undefined;
 
 // Without this an unknown path falls to the router's default bare "Not Found" text, outside the
 // app shell — the dev server warns about it on every miss.
@@ -51,6 +57,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     cube: str(s.cube),
     op: str(s.op),
     hide: str(s.hide),
+    crs: epsg(s.crs),
+    clip: toBbox(s.clip),
     terrain: s.terrain === true || s.terrain === "true" ? true : undefined,
   }),
 });
