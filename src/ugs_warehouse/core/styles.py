@@ -54,7 +54,12 @@ def _fetch() -> tuple[dict, ...]:
     bucket credentials (local tooling, tests).
     """
     try:
-        return _parse(gcs.get_bytes(config.STYLES_INDEX_OBJECT))
+        raw = (
+            gcs.get_bytes(config.STYLES_INDEX_OBJECT, bucket=config.STYLES_BUCKET)
+            if config.STYLES_BUCKET != config.BUCKET
+            else gcs.get_bytes(config.STYLES_INDEX_OBJECT)
+        )
+        return _parse(raw)
     except Exception:  # noqa: BLE001 — no creds / object missing: fall back to the public CDN copy
         pass
     try:
@@ -109,7 +114,7 @@ def _cdn_url(entry: dict, key: str) -> str:
     return f"{config.STYLES_CDN_BASE}/{rel}" if rel else ""
 
 
-_RASTER_KEYS = ("colormap_name", "colormap", "rescale", "nodata")
+_RASTER_KEYS = ("colormap_name", "colormap", "rescale", "nodata", "legend")
 # sprite: icon renders' pre-baked sprite sheet, map.addSprite()d before the symbol layer.
 # glyphs: label renders' glyph template; without it MapLibre draws no text at all.
 # esri_url: the same render as an Esri renderer, for the FeatureServer (cloud-native-geoservices).

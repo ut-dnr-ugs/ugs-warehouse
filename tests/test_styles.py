@@ -132,3 +132,31 @@ def test_render_carries_absolute_esri_url():
     assert renders["default"]["esri_url"].startswith("http")
     assert renders["default"]["esri_url"].endswith("/esri/enmin_ut_counties/default.json")
     assert "esri_url" not in styles.renders_for("hazards_qfaults", {"pmtiles"})[0]["default"]
+
+
+def test_discrete_raster_render_carries_colormap_and_legend(monkeypatch):
+    manifest = (
+        {"itemId": "hazards_insar_mask_all", "render": "default", "kind": "raster",
+         "assets": ["visual", "cog"],
+         "colormap": {"0": [0, 0, 0, 0], "1": [0, 0, 0, 0], "2": [26, 150, 65, 255]},
+         "nodata": 0,
+         "legend": [{"label": "Coherence >= 0.8", "color": "#1A9641", "value": "2"}],
+         "path": "styles/hazards_insar_mask_all/default.json"},
+    )
+    monkeypatch.setattr(styles, "_manifest", lambda: manifest)
+    # Dated raster edition binds via its collection (layer) id.
+    item = {
+        "id": "hazards_insar_mask_all_20261228",
+        "collection": "hazards_insar_mask_all",
+        "properties": {},
+        "assets": {
+            "cog": {"href": "h", "type": "image/tiff; application=geotiff; profile=cloud-optimized"},
+            "visual": {"href": "v", "type": "image/tiff; application=geotiff; profile=cloud-optimized"},
+        },
+    }
+    stac.attach_renders(item)
+    render = item["properties"]["ugs:renders"]["default"]
+    assert render["colormap"] == {"0": [0, 0, 0, 0], "1": [0, 0, 0, 0], "2": [26, 150, 65, 255]}
+    assert render["nodata"] == 0
+    assert render["legend"] == [{"label": "Coherence >= 0.8", "color": "#1A9641", "value": "2"}]
+    assert "style" not in item["assets"]
