@@ -81,9 +81,8 @@ async def pubsub_push(req: Request) -> dict[str, str]:
         log.warning("skip malformed payload %s: %s", payload, e)
         return {"status": "skipped", "reason": str(e)}
 
-    # dataELT (#418) notifies for every public domain schema, including ones the
-    # warehouse can't reach (e.g. gwportal lives in a separate DB). Ack + skip so
-    # those don't log a doomed ingest or trigger Pub/Sub retries.
+    # Ack + skip schemas outside allowed schemas (e.g. `public`) so they don't log a
+    # doomed ingest or trigger Pub/Sub retries.
     allowed_schemas = DUCKLAKE_SCHEMAS if topic.backend == "ducklake" else MART_SCHEMAS
     if topic.schema not in allowed_schemas:
         gate = "DUCKLAKE_SCHEMAS" if topic.backend == "ducklake" else "MART_SCHEMAS"
